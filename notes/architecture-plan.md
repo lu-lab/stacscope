@@ -601,6 +601,10 @@ against 1.3 ms for the rest. That first frame is the one exposed through
 the gap, as the discarded frame above is. How the session model counts
 pulses, frames and discards for this mode is open.
 
+*Decided 2026-11-30 (user):* a routine experiment's record (what was run,
+with which settings) belongs here, not in the log. The log is for
+diagnosis and development tracing ("Logging").
+
 ### External control surface
 
 Protocol first, transport later. `core/protocol/` defines the message types as
@@ -4840,6 +4844,111 @@ the DCAM adapter for the Flash:
    value outside its own limits) before the fix; DPH4 passed on the
    camera.
 
+## Logging *(decided 2026-11-30; LG1–LG29 approved 2026-11-30)*
+
+Core invariant 6 is the standard. The log is for **diagnosis and
+development tracing** (user); a routine experiment's record belongs to the
+session model.
+
+### Decisions *(Claude's recommendations, all taken by the user, 2026-11-30)*
+
+1. **The standard library's `logging`**, no dependency. A log call on the
+   engine's loop only enqueues (`QueueHandler`); a writer thread
+   (`QueueListener`) writes the file, so a slow disk never holds the refill.
+   It is infrastructure, not an actor.
+2. **Diagnostics come from the runtime.** Each record is stamped with the
+   address of the actor it was logged from: a Mapped Diagnostic Context,
+   read from `current_sender`, which the runtime already sets in each
+   actor's task and which its tasks and `to_thread` calls inherit. A thread
+   the actor starts itself is given its context. The runtime logs the
+   lifecycle, Faults and drops; an adapter may log driver detail with
+   `getLogger(__name__)`, but nothing the runtime needs depends on it.
+3. **Message trace** on its own logger (`stacscope.messages`) at DEBUG,
+   off by default. Each line summarises the message (type and fields;
+   arrays by dtype and shape), never its full contents. Turned on at
+   launch only (`serve --trace` or the config); a `SetLogLevel` message
+   for a running engine is added only if it is needed.
+4. **One file per process**, in one folder per run, named by address. A
+   child's log survives its crash, and `faulthandler` writes to it.
+   The folder and level reach a child as launch arguments.
+5. **Wall time and `time.monotonic_ns` on every record**, so lines from
+   different processes, and frames' `host_time_ns`, can be lined up.
+6. **Text, one line per record**; one folder per `serve` run; no rotation
+   and no automatic deletion; `websockets` capped at WARNING.
+7. **Configuration in the rig config's `[logging]`**, with `serve`
+   overrides, inside `app/`. Core only calls `getLogger`.
+8. **Faults stay the operator's and supervisor's channel**; the log is the
+   record. The file is at INFO, the console at WARNING plus `serve`'s own
+   lines.
+9. **The swallow audit is part of the build.**
+10. **No log stream to clients** for now.
+
+Also confirmed with the list: the default folder is `logs/` in the working
+directory, and logging is always on; the queue is unbounded; lifecycle is
+logged at INFO; a client's bad frame at INFO, an engine message that cannot
+be encoded at ERROR.
+
+### Acceptance tests *(approved by the user, 2026-11-30)*
+
+Step 1, the record and the writer (`core/diagnostics/`, unit)
+- LG1. A record carries the address of the actor it was logged from: in a handler, in a task the actor started, in `asyncio.to_thread`, and in a handler run during a gated wait. From outside any actor, `-`.
+- LG2. Each record carries wall time and `time.monotonic_ns`, taken when the call is made, not when the line is written.
+- LG3. One line per record: wall time, monotonic ns, level, address, logger, message. A traceback or a multi-line message follows, indented, so every record's first line can be found with grep.
+- LG4. A log call never waits on the file: with the writer blocked, a call from the loop returns at once, and the record is written once the writer is free.
+- LG5. Stopping logging flushes every queued record before it returns.
+- LG6. Importing `stacscope` adds no handler and changes no logger's level.
+- LG7. A message summary gives the type and its fields, arrays as `float64[3, 5000]`, long strings cut, refs as addresses; it never raises (a field whose `repr` fails falls back to its type name).
+
+Step 2, the runtime (virtual time)
+- LG8. An actor logs at INFO once `setup` returns, and when it stops cleanly.
+- LG9. An actor that dies of an error logs it once at ERROR with the full traceback, in its own process, a teardown failure's note included. A teardown that fails after a clean run is logged at ERROR.
+- LG10. A parent logs each `ChildExited`: INFO when clean, ERROR with the reason otherwise. A missed heartbeat is logged at ERROR when it is noticed.
+- LG11. A `Fault` is logged by the actor that first reports it (WARNING, or ERROR when fatal), and again when a root publishes it, with how many subscribers heard it.
+- LG12. Trace, on `stacscope.messages` at DEBUG: each handled message once, with recipient, sender, priority and summary; one handled inside a gated wait is marked nested; one that falls through to the default `handle` is logged as ignored; heartbeats are left out.
+- LG13. With trace off, no trace record is created.
+
+Step 3, processes (integration, real clock)
+- LG14. A process child writes its own file in the run's folder, named by its address; its records carry its address, and the engine's file holds the engine's.
+- LG15. A child that dies of an error has the traceback in its own file.
+- LG16. `faulthandler` is enabled in every process, writing to that process's file (checked directly: on 3.14t a process survives a fatal signal it raises on itself).
+- LG17. A relaunched device appends to the same file.
+- LG18. The folder, level and trace setting reach the child as launch arguments: trace on in the engine is trace in the child's file. A child that cannot reach the engine says so in its file as well as on stderr.
+
+Step 4, the audit
+- LG19. The gateway logs a message for a client that cannot be encoded at ERROR, naming its type, the client and why; the sending actor is unaffected.
+- LG20. The gateway logs a client cut off for overflowing its queue at WARNING, and a client's bad frame at INFO.
+- LG21. A link logs a frame that cannot be delivered at ERROR, on both sides. On the engine's side this replaces `ProcessHost.errors`; on the child's, such a frame is dropped in silence today.
+- LG22. The rig's close logs at ERROR a Coordinator that does not answer, or an actor that does not stop, within `CLOSE_TIMEOUT` (hardware may be left open); both are suppressed in silence today.
+- LG23. Over the fakes: DCAM's and the uEye's open failing after a cancel is logged; DCAM's unreadable frame format is logged; NI's failed `samples_played` at stop is logged at WARNING; the recorder's error, when the loop has gone, is logged from its writer thread.
+- LG24. An uncaught exception in a thread (`threading.excepthook`), and one the event loop reports, reach the file.
+- LG25. Every `except` in `src/` re-raises, becomes a Fault, a `Rejected` or an exit, logs, or says in a comment why it does none of these. A checklist recorded under "Built", not a test.
+
+Step 5, the app
+- LG26. The rig config's `[logging]`: `directory`, `level` (INFO), `levels` per logger (`websockets = "WARNING"` by default), `trace`. Unknown keys are refused.
+- LG27. `stacscope serve` writes `<directory>/<date-time>/engine.log`; `--log-level` and `--trace` override the config.
+- LG28. The console shows WARNING and above, plus `serve`'s own lines, which also go to the file at INFO.
+- LG29. `rig.example.toml` shows the table; `logs/` is gitignored.
+
+### Built
+
+- *Step 1 (LG1–LG7, 2026-11-30).* `core/diagnostics/` holds `LogWriter`,
+  `start_logging` and `LineFormat`; the summary is `core/actors/summary.py`,
+  not `core/diagnostics/` as the list said, because the address stamp
+  imports the runtime's `current_sender` and the runtime will import the
+  summary for its trace. The tests are in `tests/unit/diagnostics/`. They
+  went red as missing modules, so ten mutants were run, each caught: the
+  address always `-`; the stamp moved to the writer's thread; handlers on
+  the root with no queue; a stop that does not flush; no indent; levels
+  not put back; a summary that may raise; arrays shown whole; long
+  sequences shown whole; an import that adds a handler. 1025 green on
+  3.14t and 3.14.
+  - A record has no nanosecond wall time (`created` is a float of
+    seconds), so lines carry milliseconds of wall time beside the
+    monotonic nanoseconds.
+  - `sys.flags.thread_inherit_context` is on in 3.14t and off in 3.14, so
+    a thread an actor starts is given its context explicitly (the uEye's
+    frame thread, Step 4), or its records read `-` on 3.14.
+
 ## Subsequent milestones
 
 **Status, 2026-10-01: Milestones 1–5 are done, and so are the buffer
@@ -5732,6 +5841,8 @@ policy, or state the Coordinator shouldn't hold.
   cannot be encoded (M6 judgment call 6). Only an engine bug causes one,
   and the client sees only an ask that times out, so logging should report
   each such drop.
+  *2026-11-30:* decided, and its acceptance tests approved: see "Logging",
+  after "Device properties".
 - **Device properties (opened 2026-10-05; next after M6, user).** Found
   while confirming M6's judgment call 7. Needs more discussion before an
   acceptance list.

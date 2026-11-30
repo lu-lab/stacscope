@@ -28,8 +28,8 @@ guess; they answer precisely.
   (DP1–DP36; DPH1–DPH4 passed on the hardware 2026-10-06). Judgment calls
   1–17 in the plan's "Device properties → Built" sections await the user.
 - **Hardware testing is paused.** Expect no hardware on this machine.
-- **Next:** logging is planned soon (user, 2026-11-30). Other open items,
-  unordered: the session model (expected as a recording session config
+- **In progress: logging**, LG1–LG29 approved 2026-11-30, built in five
+  steps (the plan's "Logging"). Other open items, unordered: the session model (expected as a recording session config
   interface), checking a waveform against the cameras' timing floors, ETL
   waveforms, the emergency halt (parked as Claude's undecided proposal in
   the plan's core review). Ask before starting one. **Every build starts

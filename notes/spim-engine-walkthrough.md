@@ -20,7 +20,13 @@ Four sources, in descending authority:
    included**, one PNG per case-structure case. This is the code itself and
    settles anything the other three only describe. Diagram files are named
    `<VI path, underscored>d.png`, with `d1`, `d2`, … for further cases;
-   `p` = panel, `c` = connector, `i` = icon.
+   `p` = panel, `c` = connector, `i` = icon. The PNGs are small: crop and
+   upscale them with Pillow (`uv run --with pillow`) before reading, or the
+   wire labels are unreadable. Wire colours: blue = integer, orange = DBL,
+   purple/wavy = DAQmx task, green dotted = boolean, yellow = error cluster.
+   It is the static hierarchy, so presence proves a link, not that the code
+   runs. `reference/legacy/DAQmxConfiguration.txt` beside it is the NI MAX
+   export of `SPIM_Analog_Task` / `SPIM_Digital_Task`.
 2. **Thesis Chapter 3** ("Actor-Based Software Control for Complex
    Microscopes") — design intent plus annotated screenshots of the actual
    block diagrams (its Figures 3.7–3.13). Authoritative for *intent*; note

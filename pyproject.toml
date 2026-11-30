@@ -31,6 +31,11 @@ ueye = [
 requires = ["uv_build>=0.12.16,<0.13.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+# Folder CLAUDE.md files are instructions for Claude Code sessions working
+# in the source tree, not part of the package.
+wheel-exclude = ["**/CLAUDE.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Device-specific tests are skipped over, not skipped: `tests/adapters/<vendor>/`

@@ -108,7 +108,10 @@ The last full results are in the plan:
 These are gitignored, or outside the repo, and a clone will not have them:
 - `config/rig.toml`, this machine's rig config: both cameras as process
   children, both saving to `E:/stacscope_tests`, and the Flash with 403
-  slots. Recreate it from `config/rig.example.toml`.
+  slots. Recreate it from `config/rig.example.toml`. This one was migrated
+  for device properties (2026-10-06); any other machine's `rig.toml` from
+  before then must move the uEye's launch arguments into `settings`, and
+  rename the kind `orca_flash` to `dcam`.
 - `reference/` (the thesis and the legacy tree): ask the user for a copy.
 - `.venv-monitor` and `.venv314`: rebuilt on first use (see CLAUDE.md).
 - This machine's Claude memory. Everything in it that matters is in this

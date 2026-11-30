@@ -17,6 +17,19 @@ thesis and the author win.**
 Deferred for now: visualization (a new napari plugin comes later) and scan
 waveform generation (treated as opaque arrays supplied from outside).
 
+**The actor runtime is our own** *(2026-09-18)*. pykka, Thespian and TANGO
+were considered; none gives a priority mailbox, ask-with-timeout and
+child-death notification together.
+
+**The name** *(2026-09-18)*: STACScope, *Synchronous Timing, Asynchronous
+Control & Streaming*, so the name generalizes past SPIM; the acronym names
+the three flows. `stacscope` was free on PyPI. The homophone `stackscope`
+(an async stack-introspection tool) was judged no problem; bare "STACS"
+collides with a CS conference and a neural simulator, so the "-Scope" stays.
+Rejected: microACE (Basler's "ace" cameras), microCOSM (PyPI `microcosm`),
+microSTACS (crowded micro- prefix). Naming rules for sub-components are in
+`CLAUDE.md`.
+
 ## Organizing principle: three information flows
 
 Every design decision is checked against this separation. These flows have

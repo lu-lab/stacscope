@@ -2,8 +2,9 @@
 
 import asyncio
 import itertools
+import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 
 from stacscope.core.actors.mailbox import Mailbox, Priority
 from stacscope.core.actors.messages import (
@@ -15,6 +16,7 @@ from stacscope.core.actors.messages import (
     Unsubscribe,
 )
 from stacscope.core.actors.ref import ActorRef, Envelope, LocalTransport, Transport, current_sender
+from stacscope.core.actors.summary import TRACE, summarize
 from stacscope.core.actors.supervision import ChildWatch, HeartbeatPolicy
 from stacscope.core.ports.clock import Clock, MonotonicClock, Scheduled
 
@@ -23,6 +25,21 @@ type Link = Callable[[Transport], Transport]
 
 _NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _default_ids = itertools.count()
+
+# Diagnostics come from the runtime, not from each actor (core invariant 6):
+# what happens to every actor is written down here, once. Each record starts
+# with the address it concerns, as well as being stamped with it, so that it
+# reads the same in pytest's live log, which shows no stamp.
+_log = logging.getLogger(__name__)
+_trace = logging.getLogger(TRACE)
+
+
+def _fault_level(fault: Fault) -> int:
+    return logging.ERROR if fault.fatal else logging.WARNING
+
+
+def _fatal(fault: Fault) -> str:
+    return " (fatal)" if fault.fatal else ""
 
 
 class _WakeUp:
@@ -76,7 +93,25 @@ class Actor:
             await self._dispatch(envelope, priority)
 
     async def _dispatch(self, envelope: Envelope, priority: Priority) -> None:
-        match envelope.msg:
+        msg = envelope.msg
+        # Checked first, so a trace that is off costs one comparison and never
+        # turns a message into text.
+        if _trace.isEnabledFor(logging.DEBUG) and not isinstance(msg, _WakeUp):
+            sender = envelope.sender.address if envelope.sender is not None else "-"
+            _trace.debug(
+                "%s <- %s %s: %s%s",
+                self.ref.address,
+                sender,
+                priority.name,
+                summarize(msg),
+                " (nested)" if self._priority is not None else "",
+            )
+        if isinstance(msg, ChildExited):
+            if msg.error is None:
+                _log.info("%s: child %s stopped", self.ref.address, msg.child.address)
+            else:
+                _log.error("%s: child %s lost: %s", self.ref.address, msg.child.address, msg.error)
+        match msg:
             case Subscribe(subscriber):
                 # Refs are equal by address, so a relaunched actor's ref is
                 # equal to its dead predecessor's and a plain assignment
@@ -161,7 +196,10 @@ class Actor:
         # child subscribed to it: it is no report from below, and sent back up
         # the parent would publish it again, for ever.
         if isinstance(msg, Fault) and (self.parent is None or self._sender != self.parent):
-            self.report(msg)
+            self._send_up(msg, Priority.NORMAL)  # passed on: logged where it was raised
+        elif _trace.isEnabledFor(logging.DEBUG):
+            sender = self._sender.address if self._sender is not None else "-"
+            _trace.debug("%s ignored %s from %s", self.ref.address, summarize(msg), sender)
 
     async def teardown(self) -> None:
         pass
@@ -183,16 +221,43 @@ class Actor:
 
     def report(self, msg: object, priority: Priority = Priority.NORMAL) -> None:
         """Tell the parent something nobody asked for: a ``Fault``, a phase.
-        A root has no parent, and publishes it instead."""
+        A root has no parent, and publishes it instead. A ``Fault`` is
+        logged as it is reported, and again where a root publishes it."""
+        if isinstance(msg, Fault) and self.parent is not None:
+            _log.log(_fault_level(msg), "%s fault%s: %s", self.ref.address, _fatal(msg), msg.reason)
+        self._send_up(msg, priority)
+
+    def _send_up(self, msg: object, priority: Priority) -> None:
         if self.parent is not None:
             self.parent.tell(msg, priority)
         else:
             self.publish(msg, priority)
 
     def publish(self, msg: object, priority: Priority = Priority.NORMAL) -> None:
-        """Send ``msg`` to every current subscriber."""
-        for subscriber in self._subscribers:
+        """Send ``msg`` to every subscriber that ``_audience`` chooses. A
+        ``Fault`` is logged, with how many heard it."""
+        heard = 0
+        for subscriber in self._audience(msg):
             subscriber.tell(msg, priority)
+            heard += 1
+        if isinstance(msg, Fault):
+            # The count is the point: a Fault published to nobody was, before
+            # there was a log, a Fault nobody ever saw.
+            _log.log(
+                _fault_level(msg),
+                "%s published a fault from %s%s: %s (heard by %d)",
+                self.ref.address,
+                msg.source.address,
+                _fatal(msg),
+                msg.reason,
+                heard,
+            )
+
+    def _audience(self, msg: object) -> Iterable[ActorRef]:
+        """Who hears ``msg`` when it is published: every subscriber. Override
+        to choose; ``publish`` itself is not overridden, so that what it
+        records holds for every actor."""
+        return list(self._subscribers)
 
     def stop(self) -> None:
         """End the message loop once the current message has been handled.
@@ -256,6 +321,7 @@ class Actor:
         try:
             await self.setup()
             self.started.set()
+            _log.info("%s started", self.ref.address)
             await self.run()
         except Exception as exc:
             self.exit_error = exc
@@ -379,6 +445,17 @@ def spawn(
             cancelled = True
             raise
         finally:
+            # Logged here, in the actor's own process and task, so the record
+            # carries its address and the whole traceback, which nothing past
+            # this point keeps: what the parent hears is a string.
+            if cancelled:
+                _log.info("%s cancelled", ref.address)
+            elif actor.exit_error is not None:
+                _log.error(
+                    "%s failed: %s", ref.address, describe(actor.exit_error), exc_info=actor.exit_error
+                )
+            else:
+                _log.info("%s stopped", ref.address)
             if watch is not None:
                 if cancelled:
                     watch.report("cancelled")

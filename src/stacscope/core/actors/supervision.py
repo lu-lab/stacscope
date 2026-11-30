@@ -1,6 +1,7 @@
 """Parent-side watch over one child: exit reporting and heartbeat liveness."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -9,6 +10,8 @@ from stacscope.core.actors.mailbox import Priority
 from stacscope.core.actors.messages import ChildExited, Heartbeat
 from stacscope.core.actors.ref import ActorRef
 from stacscope.core.ports.clock import Clock
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,5 +87,13 @@ class ChildWatch:
                     priority=Priority.URGENT,
                 )
             except AskTimeout:
+                # Logged as it is noticed: the ChildExited that follows is
+                # logged when the parent takes it, which may be later.
+                _log.error(
+                    "%s: child %s missed its heartbeat: no reply within %s s",
+                    self._parent.address,
+                    self._child.address,
+                    policy.timeout,
+                )
                 self.report(f"heartbeat timeout: no reply within {policy.timeout} s")
                 return

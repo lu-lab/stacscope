@@ -432,17 +432,18 @@ class Coordinator(Actor):
             devices.append(DeviceStatus(name, False, spec.required, ref is not None, ref))
         return Status(self.state, self.acquisition, tuple(devices))
 
-    def publish(self, msg: object, priority: Priority = Priority.NORMAL) -> None:
+    def _audience(self, msg: object) -> list[ActorRef]:
         """Clients hear everything; a device subscribed here hears only the
         timing phases."""
         # A device told a Fault would pass it back up, and the two would trade
         # it for ever; told of a launch or a status, it would hold a sibling's
         # ref. Its only business here is the phases (the parent/child rule).
         devices = set(self.participants.values())
-        for subscriber in list(self._subscribers):
-            if subscriber in devices and not isinstance(msg, SourcePhase):
-                continue
-            subscriber.tell(msg, priority)
+        return [
+            subscriber
+            for subscriber in self._subscribers
+            if subscriber not in devices or isinstance(msg, SourcePhase)
+        ]
 
     # --- helpers ----------------------------------------------------------------------
 

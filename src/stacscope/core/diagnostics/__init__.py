@@ -27,12 +27,12 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from stacscope.core.actors.ref import current_sender
+from stacscope.core.actors.summary import TRACE
+
+__all__ = ["NO_ADDRESS", "TRACE", "LineFormat", "LogWriter", "start_logging"]
 
 NO_ADDRESS = "-"
 """The address of a record logged from outside any actor."""
-
-TRACE = "stacscope.messages"
-"""The logger the message trace goes to, at DEBUG."""
 
 INDENT = "    "
 

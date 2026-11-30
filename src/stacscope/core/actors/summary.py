@@ -5,6 +5,9 @@ import enum
 
 from stacscope.core.actors.ref import ActorRef
 
+TRACE = "stacscope.messages"
+"""The logger the runtime's message trace goes to, at DEBUG."""
+
 LONGEST_TEXT = 60
 """Characters of a string, or of a plain object's repr, kept in a summary."""
 

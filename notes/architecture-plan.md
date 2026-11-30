@@ -4948,6 +4948,31 @@ Step 5, the app
   - `sys.flags.thread_inherit_context` is on in 3.14t and off in 3.14, so
     a thread an actor starts is given its context explicitly (the uEye's
     frame thread, Step 4), or its records read `-` on 3.14.
+- *Step 2 (LG8–LG13, 2026-11-30).* The runtime logs in `actor.py` and
+  `supervision.py`; the tests are `tests/unit/actors/test_runtime_logging.py`
+  and `tests/unit/timing/test_coordinator_logging.py`. Red first (15 of 16;
+  the 16th, "a setup that fails never says started", held trivially), then
+  twelve mutants, each caught. 1041 green on 3.14t and 3.14; the DCAM, uEye
+  and NI fake-driver suites green.
+  - **`publish` is no longer overridden.** The Coordinator overrode it to
+    keep Faults and Status from devices, so a record in the base would never
+    have run there. The base `publish` sends and records; who hears is
+    `_audience(msg)`, which the Coordinator overrides. Behaviour unchanged.
+  - *Judgment calls, for the user:*
+    1. Every runtime record starts with the address it concerns, though the
+       line is stamped with it too, so it reads the same in pytest's live
+       log, which shows no stamp.
+    2. A cancelled actor (every one at loop shutdown) is logged at INFO.
+    3. `Subscribe` and `Unsubscribe`, which the runtime handles itself, are
+       traced like any message.
+    4. A missed heartbeat makes two ERROR records: when the watch notices,
+       and when the parent takes the `ChildExited`, which may be later.
+    5. A Fault passed through a middle actor is not logged there: once
+       where raised, once where published. A process child's Fault is
+       therefore raised in its own file and published in the engine's.
+  - LG12's "heartbeats are left out" holds by construction (the runtime
+    answers them before dispatch), so the test pins it rather than catching
+    a mutant.
 
 ## Subsequent milestones
 

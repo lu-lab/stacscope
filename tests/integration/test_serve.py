@@ -202,7 +202,11 @@ def test_ws25_the_stacscope_command_is_installed_and_serves_a_rig(tmp_path):
     rig = tmp_path / "rig.toml"
     # No devices: the process is killed at the end, and a camera's shared
     # memory would outlive it on POSIX.
-    rig.write_text(config_text("unused").split("[devices.cam]")[0] + "\n[gateway]\nport = 0\n", encoding="utf-8")
+    logs = (tmp_path / "logs").as_posix()
+    rig.write_text(
+        config_text("unused").split("[devices.cam]")[0] + f"\n[gateway]\nport = 0\n\n[logging]\ndirectory = '{logs}'\n",
+        encoding="utf-8",
+    )
     serve = subprocess.Popen(
         [str(command), "serve", "--config", str(rig)],
         stdout=subprocess.PIPE,
@@ -210,8 +214,10 @@ def test_ws25_the_stacscope_command_is_installed_and_serves_a_rig(tmp_path):
         text=True,
     )
     try:
-        line = serve.stdout.readline()
-        assert "ws://" in line, line
+        line = ""
+        while "ws://" not in line:
+            line = serve.stdout.readline()
+            assert line, "serve ended without saying where it listens"
         url = line[line.index("ws://") :].split()[0]
         status = subprocess.run(
             [str(command), "status", "--url", url], capture_output=True, text=True, timeout=DEADLINE

@@ -67,3 +67,13 @@ interface = "127.0.0.1"           # this computer only, until the gateway has TL
 port = 8765
 origins = []                      # web pages that may connect from a browser,
                                   # such as "https://lab.example"
+
+# Where stacscope serve writes its log: a folder for each run, named by when
+# it started, holding engine.log and a file for each device in a process of
+# its own. These are the defaults, so the table may be left out;
+# stacscope serve --log-level and --trace override it for one run.
+[logging]
+directory = "logs"                # in the working directory
+level = "INFO"                    # or DEBUG, WARNING, ERROR, CRITICAL
+levels = { websockets = "WARNING" }   # by logger: the connection library is chatty
+trace = false                     # every message each actor handles, at DEBUG

@@ -20,13 +20,13 @@ HERE = Path(__file__).parent
 
 
 class Serve:
-    """``stacscope serve --config config``, running until pressed or killed.
-    Its device classes are looked up in this directory too."""
+    """``stacscope serve --config config [options]``, running until pressed
+    or killed. Its device classes are looked up in this directory too."""
 
-    def __init__(self, config: Path) -> None:
+    def __init__(self, config: Path, *options: str) -> None:
         paths = [str(HERE), *filter(None, [os.environ.get("PYTHONPATH")])]
         env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
-        command = [sys.executable, "-m", "stacscope.app.cli", "serve", "--config", str(config)]
+        command = [sys.executable, "-m", "stacscope.app.cli", "serve", "--config", str(config), *options]
         if os.name == "nt":
             info = subprocess.STARTUPINFO()
             info.dwFlags |= subprocess.STARTF_USESHOWWINDOW

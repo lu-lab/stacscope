@@ -11,17 +11,29 @@ gateway. Closing can take a while, when a camera has a backlog to write;
 pressing Ctrl-C again does not hurry it, and only says it is still closing.
 If the gateway fails, it is started again at the same address, and the rig,
 and any acquisition, carry on.
+
+Each run writes its log into a folder of its own, named by when it started,
+in the rig config's [logging] directory (logs/ by default): engine.log for
+the engine, and a file for each device in a process of its own. The console
+shows serve's own lines, and anything at WARNING or above; the rest is in
+the log.
 """
 
 import asyncio
 import ipaddress
+import itertools
+import logging
 import signal
 import sys
 from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import TextIO
 
 from stacscope.app.config import RigConfig
 from stacscope.app.rig import Rig
 from stacscope.core.actors import describe, spawn
+from stacscope.core.diagnostics import NO_ADDRESS, LineFormat, LogSettings, start_logging
 from stacscope.core.gateway import Gateway
 
 RESTART_DELAY = 1.0
@@ -31,15 +43,86 @@ CLOSE_TIMEOUT = 10.0
 """Seconds the gateway is given to close its connections at the end."""
 
 
+FOLDER_NAME = "%Y-%m-%d_%H-%M-%S"
+"""A run's log folder is named by when it started, in this ``strftime`` form."""
+
+_log = logging.getLogger(__name__)
+
+
 def _say(line: str) -> None:
-    print(line, flush=True)
+    _log.info("%s", line)
 
 
-def run(config: RigConfig, *, say: Callable[[str], None] = _say) -> None:
-    """Run the engine ``config`` describes until Ctrl-C, then close it. A
-    Ctrl-C while it closes does not cut the close short. Raises as
-    ``Engine.run`` does."""
-    asyncio.run(_until_interrupted(Engine(config, say=say)))
+def run(config: RigConfig, *, say: Callable[[str], None] = _say) -> int:
+    """Run the engine ``config`` describes until Ctrl-C, then close it,
+    writing the run's log as ``config.logging`` says. A Ctrl-C while it
+    closes does not cut the close short.
+
+    Returns 0 once closed, or 1 if the engine stopped on an error, which is
+    logged. Raises ``OSError`` if the log's folder cannot be made."""
+    settings = config.logging
+    folder = run_folder(settings.directory)
+    writer = start_logging(
+        folder / "engine.log",
+        level=settings.level,
+        # serve's own lines are what the operator reads, so they reach the
+        # file and the console whatever the level, unless the file names
+        # this logger itself.
+        levels={__name__: "INFO", **settings.levels},
+        trace=settings.trace,
+        faults=True,
+        handlers=console(),
+    )
+    log = LogSettings(folder, settings.level, settings.levels, settings.trace)
+    try:
+        asyncio.run(_until_interrupted(Engine(config, say=say, log=log)))
+    except Exception as exc:  # noqa: BLE001 - whatever ends the engine is logged, and is the exit status
+        _log.exception("the engine stopped: %s", describe(exc))
+        return 1
+    finally:
+        writer.stop()
+    return 0
+
+
+def run_folder(directory: str | Path, now: datetime | None = None) -> Path:
+    """Make the folder a run's log goes in, in ``directory``, named by
+    ``now`` (the present, if not given) to the second; return it. A run
+    started in the same second as another gets a folder of its own, its name
+    ending ``-2``, ``-3``, and so on. Raises ``OSError`` if it cannot be
+    made."""
+    name = (now or datetime.now()).strftime(FOLDER_NAME)
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for n in itertools.count(1):
+        folder = directory / (name if n == 1 else f"{name}-{n}")
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            continue  # another run's, started in the same second
+        return folder
+    raise AssertionError("unreachable")
+
+
+def console(out: TextIO | None = None, err: TextIO | None = None) -> list[logging.Handler]:
+    """Handlers that show the log on serve's console: serve's own lines on
+    ``out`` (standard output), as they were said, and every record at
+    WARNING or above on ``err`` (standard error), with its level, actor and
+    logger unless it is serve's own."""
+    said = logging.StreamHandler(sys.stdout if out is None else out)
+    said.addFilter(lambda record: record.name == __name__ and record.levelno < logging.WARNING)
+    warned = logging.StreamHandler(sys.stderr if err is None else err)
+    warned.setLevel(logging.WARNING)
+    for handler in (said, warned):
+        handler.setFormatter(_ConsoleFormat())
+    return [said, warned]
+
+
+class _ConsoleFormat(LineFormat):
+    # No times: the operator reads it as it happens, and the file has them.
+    def head(self, record: logging.LogRecord) -> str:
+        if record.name == __name__:
+            return ""
+        return f"{record.levelname:<8} {getattr(record, 'address', NO_ADDRESS)}  {record.name}: "
 
 
 async def _until_interrupted(engine: "Engine") -> None:
@@ -73,14 +156,19 @@ async def _until_interrupted(engine: "Engine") -> None:
 class Engine:
     """The rig ``config`` describes, and its gateway, as ``stacscope serve``
     runs them. ``say`` is given a line of text for each thing worth telling
-    the operator; by default it is printed.
+    the operator; by default it is logged at INFO, which serve's console
+    shows. With ``log``, each device in a process of its own writes its own
+    log, as those settings say.
 
     ``run`` starts both and runs until cancelled. ``ready`` is set once
     clients can connect, at ``url``."""
 
-    def __init__(self, config: RigConfig, *, say: Callable[[str], None] = _say) -> None:
+    def __init__(
+        self, config: RigConfig, *, say: Callable[[str], None] = _say, log: LogSettings | None = None
+    ) -> None:
         self.config = config
         self.say = say
+        self.log = log
         self.rig: Rig | None = None
         self.gateway: Gateway | None = None
         self.ready = asyncio.Event()
@@ -101,7 +189,7 @@ class Engine:
         what Ctrl-C does to it under ``asyncio.run``. Raises if the rig cannot
         start, or the gateway cannot listen when first started; the rig is
         shut down first."""
-        self.rig = await Rig.start(self.config)
+        self.rig = await Rig.start(self.config, log=self.log)
         try:
             await self._start_gateway()
             self.ready.set()
@@ -158,7 +246,7 @@ class Engine:
                 try:
                     await asyncio.wait_for(gateway.stopped.wait(), CLOSE_TIMEOUT)
                 except TimeoutError:
-                    print("the gateway did not close in time", file=sys.stderr)
+                    _log.warning("the gateway did not close in time")
 
 
 async def _either(*events: asyncio.Event) -> None:

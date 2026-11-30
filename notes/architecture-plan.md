@@ -5071,18 +5071,57 @@ Step 5, the app
         address, the buffer's torn reads, DCAM's error text, the uEye
         notify, the client's unreadable frame, the follower, the cancelled
         opens.
-- *Step 5 (LG26–LG29), where it starts.* Not begun. Red first, as before.
-  - The `[logging]` table is parsed in `app/config.py`, beside the others;
-    it refuses unknown keys.
-  - `serve.py` starts `start_logging(<directory>/<date-time>/engine.log)`,
-    `faults=True`, and stops the writer on the way out.
-  - The console needs a handler at WARNING. `say` (`serve.py:35`) prints;
-    its lines must also reach the file at INFO.
-  - The stderr print at `serve.py:161` becomes a record.
-  - `rig.py:93` builds `ProcessHost()` with no `log=`; it takes
-    `LogSettings` with the run's folder.
-  - `config/rig.example.toml` shows the table; `logs/` goes in
+- *Step 5 (LG26–LG29, 2026-11-30).* What was built:
+  - `LoggingConfig` and the `[logging]` table are in `app/config.py`.
+  - `serve.run` starts the run's log, in `run_folder(directory)`, with
+    `console()` beside the file, and passes `LogSettings` through `Engine`
+    to `Rig.start(log=...)`, then to `ProcessHost`.
+  - `serve --log-level` and `--trace/--no-trace` are in `cli.py`.
+  - `start_logging` takes further `handlers`, and `LineFormat.head` can be
+    overridden; the console uses both.
+
+  The tests are `tests/unit/app/test_logging_config.py`,
+  `tests/unit/app/test_serve_logging.py`, and
+  `tests/integration/test_serve_log_files.py`, which runs a real `serve`
+  and presses a real Ctrl-C. The other tests that run a real `serve`
+  (`test_ctrl_c.py`, and WS25's installed command) now write their logs
+  under `tmp_path`.
+  - **Red first:** 27 of 29 failed against stubs. Two held on stubs that
+    did nothing (a bad `--log-level` refused; INFO kept off the console);
+    both were caught by mutants. One test was wrong as first written: the
+    trace check expected a line in the device's file, but in a run that
+    short the device handles no message at all (starting and stopping go
+    through the process link, which is not traced). The test now asks it
+    for its properties.
+  - **Mutation checks:** 21 mutants, each caught: the config's checks, the
+    command line's overrides, the console's filters and format, the
+    folder's suffix, the pin on serve's logger, the settings reaching the
+    rig, the host and the child, the extra handlers, and `logs/` in
     `.gitignore`.
+  - **Totals:** 1090 green on 3.14t and 3.14. No `logs/` is left in the
+    working directory.
+  - *Judgment calls, for the user:*
+    1. A run's folder is `YYYY-MM-DD_HH-MM-SS`, in local time like the
+       lines' wall time. A second run started in the same second gets `-2`,
+       then `-3`, rather than sharing a folder.
+    2. `levels` in the file is added to the default: naming another logger
+       keeps websockets at WARNING; naming websockets replaces it. Level
+       names are accepted in any case and stored in capitals.
+    3. `--trace` has a `--no-trace`, so a run can turn off a trace the file
+       asks for. `--log-level` sets only `level`, not `levels`.
+    4. serve's own logger is kept at INFO whatever `level` says, so
+       "listening on" is never filtered out, unless `levels` names
+       `stacscope.app.serve` itself.
+    5. The console has two streams. serve's own lines go to standard
+       output, as they were said, as before. Every record at WARNING or
+       above goes to standard error. It shows the level, actor and logger,
+       but not the times, with any traceback indented below.
+    6. *Beyond the list:* an error that ends the engine is logged at ERROR
+       with its traceback. `serve` then exits with 1, where Python used to
+       print the traceback; otherwise the console would show it twice. A
+       folder that cannot be made still raises, before the log exists.
+    7. Relative `directory` paths are read from the working directory, like
+       the default.
   - Still open for the user, from Step 3: CLAUDE.md's faulthandler gotcha
     and `Fail.CRASH`'s docstring disagree with what was seen here.
 

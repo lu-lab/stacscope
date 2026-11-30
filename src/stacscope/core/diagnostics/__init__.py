@@ -67,14 +67,19 @@ class _Stamp(logging.Filter):
 
 
 class LineFormat(logging.Formatter):
-    """A record as the log writes it: one line, the rest indented below."""
+    """A record as the log writes it: one line, the rest indented below.
+    ``head`` is what comes before the message; a subclass may change it."""
 
-    def format(self, record: logging.LogRecord) -> str:
+    def head(self, record: logging.LogRecord) -> str:
+        """The times, level, address and logger that start a record's line."""
         wall = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(record.created))
-        head = (
+        return (
             f"{wall}.{int(record.msecs):03d}  {getattr(record, 'monotonic_ns', 0)}  "
             f"{record.levelname:<8} {getattr(record, 'address', NO_ADDRESS)}  {record.name}: "
         )
+
+    def format(self, record: logging.LogRecord) -> str:
+        head = self.head(record)
         # A record that came through the queue has its traceback in its
         # message already (QueueHandler.prepare); one that did not may not.
         text = record.getMessage()
@@ -177,18 +182,21 @@ def start_logging(
     levels: Mapping[str, int | str] | None = None,
     trace: bool = False,
     faults: bool = False,
+    handlers: Iterable[logging.Handler] = (),
 ) -> LogWriter:
     """Start writing this process's log to the file at ``path``, creating its
     folder if need be and adding to the file if it exists. ``level``,
     ``levels`` and ``trace`` are as for ``LogWriter``. With ``faults``, a
     fatal error that kills the process (a crash in a driver) is reported in
-    the same file, by ``faulthandler``, until the writer stops. Returns the
-    writer; call its ``stop`` before the process ends."""
+    the same file, by ``faulthandler``, until the writer stops. ``handlers``
+    are given each record too, after the file, each filtered by its own level
+    and filters. Returns the writer; call its ``stop`` before the process
+    ends."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     file = logging.FileHandler(path, mode="a", encoding="utf-8")
     file.setFormatter(LineFormat())
-    writer = LogWriter([file], level=level, levels=levels, trace=trace)
+    writer = LogWriter([file, *handlers], level=level, levels=levels, trace=trace)
     if faults:
         writer.report_faults_to(path)
     return writer

@@ -28,6 +28,7 @@ from collections.abc import Callable
 
 from stacscope.app.config import ConfigError, DeviceConfig, RigConfig, SourceConfig, check_triggers
 from stacscope.core.actors import Actor, ActorRef, AskTimeout, ask, describe, spawn
+from stacscope.core.diagnostics import LogSettings
 from stacscope.core.ports import Clock, MonotonicClock, OutputConfig
 from stacscope.core.protocol import GetStatus, Status, StopAcquisition
 from stacscope.core.timing import Coordinator, CoordinatorState, DeviceSpec, Launcher, Placement, WaveformSource
@@ -74,10 +75,17 @@ class Rig:
 
     @classmethod
     async def start(
-        cls, config: RigConfig, *, clock: Clock | None = None, launch_timeout: float = 60.0
+        cls,
+        config: RigConfig,
+        *,
+        clock: Clock | None = None,
+        launch_timeout: float = 60.0,
+        log: LogSettings | None = None,
     ) -> "Rig":
         """Launch the rig ``config`` describes, on ``clock`` (the real one by
         default). Returns once the source and every device have started.
+        With ``log``, each device in a process of its own writes its own log
+        as those settings say; without, it writes none.
 
         Raises ``ConfigError`` if a device's trigger is not a line the source
         plays, and ``LaunchFailed`` naming any part that could not start or
@@ -90,7 +98,7 @@ class Rig:
         made: dict[str, Actor] = {}
         host = None
         if any(device.placement is Placement.PROCESS for device in config.devices):
-            host = ProcessHost()
+            host = ProcessHost(log=log)
             await host.start()
         coordinator = Coordinator(
             source=DeviceSpec(

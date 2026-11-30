@@ -7,6 +7,10 @@ reference/
 # checks that only the user can perform. Machine-specific, not part of the repo.
 USER-ACTIONS.md
 
+# Local-only: stacscope serve's logs, a folder for each run (the rig
+# config's [logging] directory, logs/ by default).
+logs/
+
 # Python
 __pycache__/
 *.py[cod]

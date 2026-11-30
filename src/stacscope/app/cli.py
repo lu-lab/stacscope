@@ -1,8 +1,11 @@
 """stacscope: run the instrument's engine, or tell it what to do.
 
-    stacscope serve [--config config/rig.toml]
+    stacscope serve [--config config/rig.toml] [--log-level LEVEL] [--trace]
         Start the rig the file describes, and listen for clients, until
-        Ctrl-C. Prints the address clients connect to.
+        Ctrl-C. Prints the address clients connect to. Writes a log for the
+        run, as the file's [logging] table says; --log-level and --trace
+        (or --no-trace) override it. Exits with 1 if the engine stops on an
+        error, which the log records.
 
     stacscope status
         The Coordinator's state, its latest acquisition, and every device.
@@ -29,11 +32,16 @@ engine cannot be reached or does not answer within --timeout seconds.
 
 import argparse
 import sys
+from dataclasses import replace
 
 from stacscope.client import DEFAULT_URL, TIMEOUT, AskTimeout, Client, Disconnected, Refused
 from stacscope.core.protocol import Property, PropertyAccess, PropertyKind
 
 DEFAULT_CONFIG = "config/rig.toml"
+
+# The rig config's log levels, repeated rather than imported: the client
+# commands import nothing of the rig.
+LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 OK, REFUSED, MISTAKE, UNREACHABLE = 0, 1, 2, 3
 
@@ -43,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     returns its exit status."""
     args = _parser().parse_args(argv)
     if args.command == "serve":
-        return _serve(args.config)
+        return _serve(args)
     try:
         with Client(args.url, timeout=args.timeout) as client:
             return args.run(client, args)
@@ -68,6 +76,17 @@ def _parser() -> argparse.ArgumentParser:
 
     serve = commands.add_parser("serve", help="run the engine until Ctrl-C")
     serve.add_argument("--config", default=DEFAULT_CONFIG, help=f"the rig config (default: {DEFAULT_CONFIG})")
+    serve.add_argument(
+        "--log-level",
+        type=str.upper,
+        choices=LEVELS,
+        help="the least severe level the log writes (default: the rig config's, or INFO)",
+    )
+    serve.add_argument(
+        "--trace",
+        action=argparse.BooleanOptionalAction,
+        help="write every message each actor handles to the log (default: the rig config's, or not)",
+    )
 
     def client_command(name: str, run, help: str) -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=help)
@@ -95,21 +114,26 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _serve(path: str) -> int:
+def _serve(args: argparse.Namespace) -> int:
     # Imported here: the client commands need none of the rig.
     from stacscope.app.config import ConfigError, load_config
     from stacscope.app.serve import run
 
+    path = args.config
     try:
         config = load_config(path)
     except (ConfigError, OSError) as exc:
         print(f"{path}: {exc}", file=sys.stderr)
         return MISTAKE
+    settings = config.logging
+    if args.log_level is not None:
+        settings = replace(settings, level=args.log_level)
+    if args.trace is not None:
+        settings = replace(settings, trace=args.trace)
     try:
-        run(config)
+        return run(replace(config, logging=settings))
     except KeyboardInterrupt:
-        pass  # pressed before the engine was running: nothing to close
-    return OK
+        return OK  # pressed before the engine was running: nothing to close
 
 
 def _status(client: Client, args: argparse.Namespace) -> int:

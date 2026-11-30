@@ -65,6 +65,9 @@ disarm_delay = {disarm_delay}
 
 [gateway]
 port = 0
+
+[logging]
+directory = '{(tmp_path / "logs").as_posix()}'
 """,
         encoding="utf-8",
     )

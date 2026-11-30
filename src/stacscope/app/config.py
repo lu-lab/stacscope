@@ -56,6 +56,19 @@ Where clients connect to the engine (stacscope serve) is optional:
 
 Only this computer's own interfaces are accepted for now (127.0.0.1, ::1,
 localhost). An origin is a page's scheme, host and port, with no path.
+
+Where stacscope serve writes its log is optional too:
+
+    [logging]
+    directory = "logs"                # the default, in the working directory
+    level = "INFO"                    # the default; or DEBUG, WARNING, ERROR
+    levels = { websockets = "WARNING" }   # by logger; this one is the default
+    trace = false                     # every message each actor handles
+
+Each run writes into a folder of its own in the directory, named by when it
+started: engine.log for the engine, and a file for each device that runs in
+a process of its own. stacscope serve --log-level and --trace override the
+file for one run.
 """
 
 # Keep the rig config inside app/ (user, 2026-10-01). It may be refactored
@@ -70,6 +83,7 @@ import inspect
 import os
 import tomllib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -98,6 +112,13 @@ _SOURCE_KEYS = {
 
 _DEVICE_KEYS = {"kind", "placement", "ready_timeout", "stop_timeout", "heartbeat", "required", "trigger"}
 """A device table's keys that belong to the rig. The rest are the device's."""
+
+LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+"""The log levels, least severe first."""
+
+DEFAULT_LEVELS = {"websockets": "WARNING"}
+"""Loggers kept above the log's own level unless the file says otherwise:
+websockets logs every connection's frames at DEBUG and each one at INFO."""
 
 # A device class that takes `bus` is triggered through the simulated trigger
 # bus, a live object the rig builds and hands to both sides. It can only be
@@ -180,11 +201,27 @@ class GatewayConfig:
 
 
 @dataclass(frozen=True)
+class LoggingConfig:
+    """The ``[logging]`` table: where stacscope serve writes its log, and how
+    much of it."""
+
+    directory: Path = Path("logs")
+    """Each run of stacscope serve writes into a folder of its own in here."""
+    level: str = "INFO"
+    """The least severe level written, by name."""
+    levels: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_LEVELS))
+    """The level for individual loggers, by the logger's name."""
+    trace: bool = False
+    """Whether the message trace is written."""
+
+
+@dataclass(frozen=True)
 class RigConfig:
     source: SourceConfig
     devices: tuple[DeviceConfig, ...]
     """In the order the file lists them."""
     gateway: GatewayConfig = GatewayConfig()
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
 
 
 def load_config(path: str | os.PathLike) -> RigConfig:
@@ -222,13 +259,14 @@ def resolve(target: str) -> type:
 
 
 def _parse(raw: dict[str, Any]) -> RigConfig:
-    _keys("the rig config", raw, required={"source"}, allowed={"devices", "gateway"})
+    _keys("the rig config", raw, required={"source"}, allowed={"devices", "gateway", "logging"})
     source = _source(_table("source", raw["source"]))
     devices = _table("devices", raw.get("devices", {}))
     config = RigConfig(
         source=source,
         devices=tuple(_device(name, _table(f"devices.{name}", table), source) for name, table in devices.items()),
         gateway=_gateway(_table("gateway", raw.get("gateway", {}))),
+        logging=_logging(_table("logging", raw.get("logging", {}))),
     )
     if source.output is not None:
         check_triggers(config.devices, source.output)
@@ -386,6 +424,20 @@ def _gateway(table: dict[str, Any]) -> GatewayConfig:
     return GatewayConfig(interface, port, tuple(origins))
 
 
+def _logging(table: dict[str, Any]) -> LoggingConfig:
+    _keys("logging", table, required=set(), allowed={"directory", "level", "levels", "trace"})
+    default = LoggingConfig()
+    directory = Path(_text("logging.directory", table.get("directory", str(default.directory))))
+    level = _level("logging.level", table.get("level", default.level))
+    levels = dict(DEFAULT_LEVELS)
+    for name, value in _table("logging.levels", table.get("levels", {})).items():
+        levels[name] = _level(f"logging.levels.{name}", value)
+    trace = table.get("trace", default.trace)
+    if not isinstance(trace, bool):
+        raise ConfigError(f"logging.trace must be true or false, not {trace!r}")
+    return LoggingConfig(directory, level, levels, trace)
+
+
 # --- checking values ---------------------------------------------------------
 
 
@@ -408,6 +460,12 @@ def _text(where: str, value: Any) -> str:
     if not isinstance(value, str) or not value:
         raise ConfigError(f"{where} must be a non-empty string, not {value!r}")
     return value
+
+
+def _level(where: str, value: Any) -> str:
+    if not isinstance(value, str) or value.upper() not in LEVELS:
+        raise ConfigError(f"{where} must be one of {', '.join(LEVELS)}, not {value!r}")
+    return value.upper()
 
 
 def _positive(where: str, value: Any) -> float:

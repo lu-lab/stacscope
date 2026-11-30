@@ -5639,6 +5639,87 @@ policy, or state the Coordinator shouldn't hold.
   - *`QueueMain` through the Coordinator.* Not routed; it goes straight to
     the source, like `SetWaveform`.
 
+- **The refill's isolation, and the gated wait (opened 2026-11-30).** A
+  review the user asked for, of `gated` and of the refill that needs it.
+  Nothing is decided. The hardware is unavailable, so findings are recorded
+  for when it returns (user).
+  - *What needs `gated`.* The refill is a long handler (`_commit` loops
+    inside `Go` and `_NextCycle`), and a handler takes no mail until it
+    returns. A refill that is not a handler would not need it, and
+    `WaveformSource` is its only user.
+  - *Risks in `gated`, read from the code:*
+    - It is safe by convention: each gate must be checked against every
+      handler that can run inside it. The source passes that check today.
+    - The sender chooses what gets in. The gateway passes a client's
+      priority through, so a client's URGENT `SetWaveform` enters the
+      warmup and drain gates.
+    - Queued mail always comes before a finished hardware wait. A probe gave
+      `['n0', 'n1', 'n2', 'hw']` for three queued messages and a wait
+      already done. So steady mail can hold the refill indefinitely. Not
+      reproduced as an underrun.
+    - A `Halt` handled inside `_commit`'s wait would return into a loop that
+      goes on writing. Every gate would need a check afterwards.
+    - An exception from a nested handler surfaces from the outer handler's
+      `await self.gated(...)`, where an `except` could catch it as its own.
+      Nothing gates inside a `try` today.
+  - *The refill's exposure.* `rig.py` gives the source no placement, so in
+    production it shares an event loop with the Coordinator, the gateway
+    (WebSocket I/O, msgpack decoding of waveforms) and every in-process
+    device. H5, H7 and H9 ran the source alone, and G13 recorded no
+    margins. So the first condition under "`buffer_samples` = 5000" is
+    true by construction, and nothing has measured the loop holds that
+    condition asks about. One busy-box run held the loop 57 ms, and H7 at
+    5000 runs dry at 50 ms.
+  - *Isolation, in theory.* A source in its own process no longer shares a
+    loop, heap or GC with the control plane. What is left on its loop: its
+    own mail, including `SetWaveform` validation nested in the gate; the
+    link's decoding of incoming waveforms; its own small heap's GC; and OS
+    scheduling. The last can be weighted with the process's priority
+    class (above normal or high, never realtime). A thread instead of a
+    process escapes the handlers but not the GC, which on 3.14t stops
+    every thread. Costs: a process hop for each `SetWaveform`, and the
+    rig work below.
+    - The core supports it: `DeviceSpec.placement` and the `Launcher`
+      take any spec. The rig does not: `SourceConfig` has no placement,
+      and the source factory takes live objects (output, clock, bus),
+      where a process needs a `Construct`. Untried.
+    - Placement in a process cuts the source off from its siblings ("The
+      communication model → Process placement"). The source needs only the
+      Coordinator and clients, so that should not matter; untested.
+  - *The timer, in theory.* A loop timer wakes on the Windows tick: about
+    15.6 ms on the dev box, so `POLL`'s 1 ms is really about 16 ms.
+    `timeBeginPeriod(1)` brings it to about 1 ms. That lets a refill top up
+    sooner after room appears, raising the thinnest margin by up to about
+    one tick when lateness, not a held loop, caused it. Phase announcements
+    land within about a millisecond instead of one or two ticks late. It
+    does nothing against a held loop.
+    - Since Windows 10 2004 the setting is per-process, so the process
+      that runs the refill must make the call itself. The dev box is
+      19045. On older Windows it is global, so it depends on whatever
+      else is running: a probe on a 1809 machine measured
+      `asyncio.sleep(1 ms)` at a 2.0 ms median with or without the call,
+      because another program had already raised it. On Windows 11 a
+      process with a minimized or hidden window is not guaranteed the
+      higher resolution. The control PC's Windows version is not
+      recorded.
+    - The cost is more timer interrupts: a little power and CPU. H3 found
+      1 ms polling negligible.
+  - *Together.* They are complementary. Isolation removes the large holds,
+    and the timer removes the tick. The stall budget would then have to
+    cover only the source's own mail and OS jitter, not the control
+    plane's worst hold. Unquantified until it runs on `Dev1`.
+  - *Without hardware.* The loop holds can be measured now, in the full
+    simulated rig with client traffic, in-process against process-placed.
+    Margins and running dry cannot: `Dev1-sim` stalls instead.
+  - *Alternatives raised, for the halt design:*
+    - Gates admit a listed set of message types, and a finished hardware
+      wait comes first.
+    - A hardware completion arrives as a message instead of a gate.
+    - A feeder owns `SignalOutput` and runs today's `_commit` on its own
+      loop: a dedicated thread in production, a task in tests. This
+      retires `gated`.
+    - Claude leans toward the feeder; the user has not decided.
+
 - **Logging and error reporting (opened 2026-09-22).** Core invariant 6 sets
   the standard; nothing implements it yet. Needs its own milestone, after M5's
   adapters give it something real to report about. Scope to settle then: where

@@ -32,7 +32,7 @@ def produce(name: str, *, fps: float, shape: tuple[int, int], slots: int) -> Non
             due += period
             time.sleep(max(0.0, due - time.monotonic()))
     except (KeyboardInterrupt, BrokenPipeError):
-        pass
+        pass  # how the demo is stopped: Ctrl-C, or the monitor that started it going
     finally:
         writer.close()  # the generator owns the segment and removes it
 

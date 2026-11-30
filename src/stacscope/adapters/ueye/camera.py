@@ -127,6 +127,9 @@ class UEyeCamera(ImageStreaming, BufferRecording, TimedDevice):
         except asyncio.CancelledError:
             # The thread cannot be stopped, and the camera it opens must reach
             # teardown to be exited, or every later open is refused.
+            # An open that fails instead has opened nothing to exit, and is
+            # logged already: asyncio reports, at ERROR, an exception from a
+            # shielded wait whose waiter was cancelled.
             with contextlib.suppress(Exception):
                 self.capture = await opening
             raise

@@ -7,6 +7,7 @@ Not part of the default run:
 """
 
 import asyncio
+import logging
 import subprocess
 import sys
 import threading
@@ -487,6 +488,29 @@ async def test_u6_an_error_from_the_queue_is_raised(open_capture, fake, segments
     with pytest.raises(UEyeError, match="is_ImageQueue"):
         await capture.wait_frames(0, 1.0)
 
+
+
+async def test_lg25_an_error_that_ends_the_frame_thread_after_a_loss_is_logged(open_capture, segments, caplog):
+    """Only the first failure is raised to the caller, so an error that ends
+    the frame thread after frames were lost went nowhere. It is the reason
+    no more frames come, so it is logged."""
+    caplog.set_level(logging.INFO, logger="stacscope.adapters.ueye.capture")
+    fake = FakeUEye(loss_report="status")
+    capture = open_capture(fake)
+    await capturing(capture, segments)
+    await triggered(fake, 2)
+    fake.lose(2)
+    await triggered(fake, 1)
+    with pytest.raises(FramesLost):
+        await capture.wait_frames(2, 1.0)
+
+    fake.fail("is_ImageQueue", IS_INVALID_PARAMETER)
+    await asyncio.to_thread(capture._consumer.join, 5.0)
+
+    with pytest.raises(FramesLost):  # still the first failure
+        await capture.wait_frames(2, 1.0)
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "is_ImageQueue" in str(record.exc_info[1])
 
 # --- U7: stamps -----------------------------------------------------------------------------
 

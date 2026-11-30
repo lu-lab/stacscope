@@ -8,7 +8,7 @@ into the socket's own buffer.
 """
 
 import asyncio
-from collections.abc import Callable
+import logging
 
 from stacscope.core.transport.codec import CodecError
 from stacscope.core.transport.routing import Peer, Undeliverable
@@ -25,6 +25,8 @@ than inventing a second channel beside the frames."""
 def runtime_address(address: str) -> str:
     return f"{address}{RUNTIME_MARK}"
 
+
+_log = logging.getLogger(__name__)
 
 _LENGTH_BYTES = 4
 MAX_FRAME = 1 << 22
@@ -63,14 +65,16 @@ class Connection:
         writer: asyncio.StreamWriter,
         wire: Wire,
         *,
-        on_error: Callable[[Exception], None] | None = None,
+        link: str,
         held: bool = False,
     ) -> None:
-        """``held`` keeps every frame sent until ``release``: for a link whose
-        stream still has a handshake of its own to finish."""
+        """``link`` names the link in the log: the address of the actor at
+        its far end, as both sides know it. ``held`` keeps every frame sent
+        until ``release``: for a link whose stream still has a handshake of
+        its own to finish."""
         self._reader = reader
         self._writer = writer
-        self._on_error = on_error
+        self._link = link
         self._held: list[bytes] | None = [] if held else None
         self.peer = Peer(wire, send=self._send)
         self.closed = asyncio.Event()
@@ -90,7 +94,7 @@ class Connection:
     async def serve(self) -> None:
         """Deliver arriving frames until the stream ends.
 
-        A frame that cannot be delivered is reported and skipped. Only the
+        A frame that cannot be delivered is logged at ERROR and skipped. Only the
         stream ending closes the link: one malformed message from a device is
         not grounds for cutting it off, and the link is how we would find out
         anything else about it.
@@ -100,8 +104,7 @@ class Connection:
                 try:
                     self.peer.receive(frame)
                 except (CodecError, Undeliverable) as exc:
-                    if self._on_error is not None:
-                        self._on_error(exc)
+                    _log.error("link %s: dropped a frame that could not be delivered: %s", self._link, exc)
         finally:
             await self.close()  # the stream is over; let go of the socket too
 
@@ -114,5 +117,5 @@ class Connection:
         try:
             await self._writer.wait_closed()
         except (ConnectionError, OSError):
-            pass
+            pass  # broken already: let go of, which is all a close is for
         self.closed.set()

@@ -24,6 +24,7 @@ import faulthandler
 import logging
 import logging.handlers
 import queue
+import threading
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -46,6 +47,8 @@ NO_ADDRESS = "-"
 """The address of a record logged from outside any actor."""
 
 INDENT = "    "
+
+_log = logging.getLogger(__name__)
 
 
 class _Stamp(logging.Filter):
@@ -90,8 +93,11 @@ class LogWriter:
 
     ``level`` is the least severe level written; ``levels`` sets it for
     individual loggers by name. The message trace is written only when
-    ``trace`` is true. Call ``stop`` to write whatever is still queued, close
-    the handlers, and put the loggers back as they were."""
+    ``trace`` is true. While it runs, an exception that ends a thread is
+    logged too; an exception the event loop reports already is, through the
+    "asyncio" logger. Call ``stop`` to write whatever is still queued, close
+    the handlers, and put the loggers and the thread hook back as they
+    were."""
 
     def __init__(
         self,
@@ -122,6 +128,8 @@ class LogWriter:
         self._listener.start()
         self._stopped = False
         self._faults = None
+        self._hook_was = threading.excepthook
+        threading.excepthook = self._uncaught
 
     def report_faults_to(self, path: str | Path) -> None:
         """Have ``faulthandler`` report a fatal error to the file at ``path``
@@ -132,11 +140,25 @@ class LogWriter:
         self._faults = open(path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop
         faulthandler.enable(file=self._faults, all_threads=True)
 
+    def _uncaught(self, args: threading.ExceptHookArgs) -> None:
+        if args.exc_type is SystemExit:
+            return  # how a thread may end on purpose; the default ignores it too
+        name = args.thread.name if args.thread is not None else "a thread"
+        _log.error(
+            "uncaught in thread %s", name, exc_info=(args.exc_type, args.exc_value, args.exc_traceback)
+        )
+        # A hook someone else installed (pytest's, in a test) still runs. The
+        # default would print to stderr what is in the log already.
+        if self._hook_was is not threading.__excepthook__:
+            self._hook_was(args)
+
     def stop(self) -> None:
         """Write what is queued, then close. Safe to call more than once."""
         if self._stopped:
             return
         self._stopped = True
+        if threading.excepthook == self._uncaught:
+            threading.excepthook = self._hook_was
         if self._faults is not None:
             faulthandler.disable()
             self._faults.close()

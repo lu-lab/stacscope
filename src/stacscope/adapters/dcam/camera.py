@@ -42,6 +42,7 @@ camera takes a few seconds.
 
 import asyncio
 import contextlib
+import logging
 import os
 from collections.abc import Iterable
 from pathlib import Path
@@ -65,6 +66,8 @@ from stacscope.core.protocol import (
     PropertyKind,
     ShortestTriggerPeriod,
 )
+
+_log = logging.getLogger(__name__)
 
 IN_FLIGHT = 2
 """Frames the grabber may be writing past the newest it reported, unless the
@@ -182,6 +185,9 @@ class DcamCamera(ImageStreaming, Recording, TimedDevice):
             # The thread cannot be stopped, and the camera it opens must reach
             # teardown to be closed: DCAM allows one session per process, so a
             # session left open refuses every later one here.
+            # An open that fails instead has opened nothing to close, and is
+            # logged already: asyncio reports, at ERROR, an exception from a
+            # shielded wait whose waiter was cancelled.
             with contextlib.suppress(Exception):
                 self.capture = await opening
             raise
@@ -256,8 +262,11 @@ class DcamCamera(ImageStreaming, Recording, TimedDevice):
         # would be a guess about every camera.
         try:
             return self.capture.frame_format() != fmt
-        except Exception:
-            return True  # a format that cannot be described has moved
+        except Exception as exc:
+            # A format that cannot be described has moved. The Fault says it
+            # moved; this says why it could not be read.
+            _log.warning("%s: the frame format cannot be read: %s", self.ref.address, exc)
+            return True
 
     def _put_back(self, name: str, before: float) -> None:
         reason = f"{name} changed the frame format while armed; put back to {before}"

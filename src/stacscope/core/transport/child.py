@@ -65,7 +65,7 @@ async def serve(
 
     # Held: the device's setup may already report to its parent, and nothing
     # may reach the host's end before the handshake's last frame.
-    connection = Connection(reader, writer, Wire(Codec(MESSAGES)), held=True)
+    connection = Connection(reader, writer, Wire(Codec(MESSAGES)), link=address, held=True)
     actor = await _build(factory, address, connection, bootstrap_timeout)
     if isinstance(actor, str):
         send_frame(writer, msgpack.packb({"error": actor}))
@@ -140,6 +140,9 @@ async def _either(*waits, timeout: float | None) -> None:
 
 
 async def _bounded(awaitable, timeout: float = CONNECT_TIMEOUT):
+    """What ``awaitable`` returns, or ``None`` if it timed out or the stream
+    failed: each caller treats ``None`` as nothing having come, and exits or
+    goes on accordingly."""
     try:
         return await asyncio.wait_for(awaitable, timeout)
     except (TimeoutError, OSError):
@@ -147,6 +150,8 @@ async def _bounded(awaitable, timeout: float = CONNECT_TIMEOUT):
 
 
 def _field(frame: bytes | None, name: str) -> object:
+    """One field of a bootstrap frame. Anything unexpected reads as absent,
+    which ends the bootstrap with an exit status saying how far it got."""
     if frame is None:
         return None
     try:

@@ -29,7 +29,9 @@ guess; they answer precisely.
   1–17 in the plan's "Device properties → Built" sections await the user.
 - **Hardware testing is paused.** Expect no hardware on this machine.
 - **In progress: logging**, LG1–LG29 approved 2026-11-30, built in five
-  steps (the plan's "Logging"). Other open items, unordered: the session model (expected as a recording session config
+  steps (the plan's "Logging"). Steps 1–4 are built and committed; next is
+  Step 5, the app (LG26–LG29). Judgment calls in each step's "Built" note
+  await the user. Other open items, unordered: the session model (expected as a recording session config
   interface), checking a waveform against the cameras' timing floors, ETL
   waveforms, the emergency halt (parked as Claude's undecided proposal in
   the plan's core review). Ask before starting one. **Every build starts

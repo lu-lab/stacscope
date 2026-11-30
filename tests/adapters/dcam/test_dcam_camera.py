@@ -15,6 +15,7 @@ Windows only, like the adapter, and not part of the default run:
 
 import asyncio
 import importlib
+import logging
 import pathlib
 import shutil
 import sys
@@ -79,6 +80,7 @@ GRACE = 0.25
 """Seconds allowed for a DCAM wait's thread to return and its caller to run."""
 
 SHAPE = (24, 40)  # the fake's default image
+CAMERA_LOG = "stacscope.adapters.dcam.camera"
 
 
 @pytest.fixture
@@ -364,12 +366,14 @@ async def test_dp23_while_armed_a_reshape_the_driver_lets_through_is_undone_and_
     assert await _ask(ref, StopDevice()) == DeviceStopped()
 
 
-async def test_dp23_while_armed_a_change_that_leaves_a_format_that_cannot_be_described_is_undone(
-    launch, fake, monkeypatch
+async def test_dp23_lg23_while_armed_a_change_that_leaves_a_format_that_cannot_be_described_is_undone(
+    launch, fake, monkeypatch, caplog
 ):
     """A pixel type STACScope cannot describe (MONO12P, packed) makes the
     format unreadable rather than different. That is a change all the
-    same, and the worst kind: put back, and fatal."""
+    same, and the worst kind: put back, and fatal. The Fault says the format
+    changed; why it could not be read is in the log (LG23)."""
+    caplog.set_level(logging.INFO, logger=CAMERA_LOG)
     fake.refused_while_attached.clear()
     fake.writable_while_capturing.add("SUBARRAY VSIZE")
     device, ref, listener = await launch(fake)
@@ -390,6 +394,8 @@ async def test_dp23_while_armed_a_change_that_leaves_a_format_that_cannot_be_des
     (fault,) = _faults(listener)
     assert fault.fatal
     assert fake._value("SUBARRAY VSIZE") == SHAPE[0]
+    [said] = [r.getMessage() for r in caplog.records if r.name == CAMERA_LOG and r.levelno == logging.WARNING]
+    assert said.startswith(f"{device.ref.address}: ") and "MONO12P" in said
     assert await _ask(ref, StopDevice()) == DeviceStopped()
 
 
@@ -516,6 +522,25 @@ async def test_o6_a_device_cancelled_while_dcam_opens_still_closes_the_camera(la
 
     assert "dcamapi_uninit" in fake.calls
     assert not fake._initialized
+
+
+async def test_lg23_an_open_that_fails_after_its_setup_was_cancelled_is_logged(launch, fake, caplog):
+    """The setup has gone, so nobody is left to raise the open's error to.
+    Nothing was opened, so nothing is left to close, and asyncio itself
+    reports the error of a shielded wait whose waiter was cancelled: this
+    pins that it reaches the log."""
+    caplog.set_level(logging.INFO)
+    fake.fail("dcamdev_open", ERR_INVALIDPARAM)
+    held = _HeldInit(fake)
+    device, _, _ = await launch(fake, wait=False)
+    assert await asyncio.to_thread(held.entered.wait, 5.0), "the open is under way"
+
+    device._task.cancel()
+    held.gate.set()
+    await device.stopped.wait()
+
+    [record] = [r for r in caplog.records if r.name == "asyncio" and r.levelno == logging.ERROR]
+    assert "shielded" in record.getMessage() and "dcamdev_open" in str(record.exc_info[1])
 
 
 # --- O7, DP24: the core's messages, and none of the adapter's own --------------------------------

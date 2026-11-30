@@ -21,6 +21,7 @@ gap rather than silently replaying the last block.
 """
 
 import contextlib
+import logging
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -37,6 +38,8 @@ from stacscope.core.ports import Channel, OutputConfig, Underflow
 
 if TYPE_CHECKING:
     from stacscope.core.ports import Clock
+
+_log = logging.getLogger(__name__)
 
 POLL = 0.001
 """How often to ask the driver for space. Through the injected clock, so a test
@@ -349,7 +352,9 @@ class NiSignalOutput:
             # stopped task's count is not ours to rely on.
             try:
                 self._played_at_stop = self.samples_played()
-            except Exception:  # noqa: BLE001 - a stop must go ahead whatever the count says
+            except Exception as exc:  # noqa: BLE001 - a stop must go ahead whatever the count says
+                # Kept as 0, which reads as nothing played: said why.
+                _log.warning("the samples played could not be read at the stop, so 0 is kept: %s", exc)
                 self._played_at_stop = 0
         self._playing = False
         failures = []

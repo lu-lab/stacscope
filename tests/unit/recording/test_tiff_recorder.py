@@ -13,6 +13,8 @@ which virtual time cannot drive. Each wait has a deadline.
 
 import asyncio
 import json
+import logging
+import threading
 import time
 import uuid
 
@@ -562,3 +564,28 @@ async def test_cm39_a_recorder_stopped_while_finishing_finishes_first(producer, 
     await ended(recorder)
 
     assert len(read(path)) == 6
+
+
+# --- LG23: an error with nobody left to tell -------------------------------------------
+
+
+def test_lg23_a_writer_whose_loop_has_gone_logs_its_error_from_its_thread(tmp_path, caplog):
+    """When the process is going down, the loop the error would be told on
+    may be gone before the writer ends. The error then had nowhere to go;
+    now it is in the log, written from the writer's own thread."""
+    caplog.set_level(logging.INFO, logger="stacscope.core.recording.tiff_recorder")
+    recorder = TIFFRecorder("unused", 1, tmp_path / "fish.tif")
+
+    def failing():
+        raise OSError("the disk is full")
+
+    recorder._write_all = failing
+    gone = asyncio.new_event_loop()
+    gone.close()
+    writer = threading.Thread(target=recorder._run, args=(gone,))
+    writer.start()
+    writer.join(DEADLINE)
+
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "fish.tif" in record.getMessage()
+    assert record.exc_info is not None and "the disk is full" in str(record.exc_info[1])

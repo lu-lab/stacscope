@@ -14,6 +14,7 @@ Not part of the default run:
 
 import asyncio
 import importlib
+import logging
 import pathlib
 import sys
 import threading
@@ -21,6 +22,7 @@ import uuid
 
 import pytest
 from fake_ueye import (
+    IS_NO_SUCCESS,
     EXPOSURE_STEP_MS,
     IS_CM_SENSOR_RAW8,
     IS_CM_SENSOR_RAW10,
@@ -46,6 +48,7 @@ from stacscope.core.actors import (  # noqa: E402
     ask,
     spawn,
 )
+from stacscope.core.actors.ref import current_sender  # noqa: E402
 from stacscope.core.buffer import ImageBuffer  # noqa: E402
 from stacscope.core.devices import PropertyRefused  # noqa: E402
 from stacscope.core.protocol import (  # noqa: E402
@@ -570,6 +573,47 @@ async def test_e5_a_device_cancelled_while_the_camera_opens_still_exits_it(launc
 
     assert "is_ExitCamera" in fake.calls
     assert not fake.is_open
+
+
+async def test_lg23_an_open_that_fails_after_its_setup_was_cancelled_is_logged(launch, fake, caplog):
+    """The setup has gone, so nobody is left to raise the open's error to.
+    Nothing was opened, so nothing is left to exit, and asyncio itself
+    reports the error of a shielded wait whose waiter was cancelled: this
+    pins that it reaches the log."""
+    caplog.set_level(logging.INFO)
+    fake.fail("is_InitCamera", IS_NO_SUCCESS)
+    held = _HeldInit(fake)
+    device, _, _ = await launch(fake, wait=False)
+    assert await asyncio.to_thread(held.entered.wait, 5.0), "the open is under way"
+
+    device._task.cancel()
+    held.gate.set()
+    await device.stopped.wait()
+
+    [record] = [r for r in caplog.records if r.name == "asyncio" and r.levelno == logging.ERROR]
+    assert "shielded" in record.getMessage() and "is_InitCamera" in str(record.exc_info[1])
+
+
+async def test_lg23_the_frame_thread_logs_as_the_device(launch, fake):
+    """The thread that takes frames is the device's own, and a record from it
+    must say so. A thread inherits its starter's context on 3.14t but not on
+    3.14, so it is handed the device's."""
+    seen: set[str | None] = set()
+    queue = fake.is_ImageQueue
+
+    def watched(*args):
+        if threading.current_thread().name == "ueye-frames":
+            sender = current_sender.get()
+            seen.add(None if sender is None else sender.address)
+        return queue(*args)
+
+    fake.is_ImageQueue = watched
+    device, ref, _ = await launch(fake)
+    assert await _ask(ref, StartDevice("", -1)) == DeviceReady()
+    await asyncio.sleep(GRACE)
+    assert await _ask(ref, StopDevice()) == DeviceStopped()
+
+    assert seen == {device.ref.address}
 
 
 # --- E6, DP28: the core's messages, and none of the adapter's own --------------------------------

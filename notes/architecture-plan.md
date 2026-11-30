@@ -5002,6 +5002,89 @@ Step 5, the app
     4. A child launched with no `log` writes no file, as tests' children do.
     5. At a crash, records still queued for the writer thread are lost;
        only faulthandler's report is certain.
+- *Step 4 (LG19–LG25, 2026-11-30).* The tests are in the gateway, link,
+  recorder and adapter suites, plus `tests/unit/app/test_rig_close_logging.py`
+  and `tests/unit/diagnostics/test_uncaught.py`.
+  - **Red first:** 12 tests failed before any code changed. The loop half of
+    LG24 passed at once; it holds by construction, because asyncio's
+    default handler logs to the "asyncio" logger.
+  - **Mutation checks:** 14 mutants, each caught. They covered the NI, DCAM
+    and uEye tests written beside their code, and the uEye thread's context,
+    which is caught on 3.14 only.
+  - **Totals:** 1061 green on 3.14t and 3.14. The DCAM, uEye and NI
+    fake-driver suites are green (319/280/71).
+  - **Not swallowed after all:** an open that fails after its setup was
+    cancelled (DCAM, uEye). `asyncio.shield` reports the error itself, at
+    ERROR, as "exception in shielded future", once its waiter has been
+    cancelled. That record has reached the log since Step 1. No second
+    record was added: the comment says so, and the tests pin asyncio's
+    record.
+  - **Found by the audit, beyond the list:** the uEye frame thread dropped
+    an error that ended it once an earlier failure (frames lost) had been
+    recorded. The caller hears only the first, so the later one is now
+    logged at ERROR.
+  - *Judgment calls, for the user:*
+    1. `Connection` takes a required `link`, the address of the actor at its
+       far end, and logs `link <address>: dropped a frame ...`; both sides
+       name it the same. `on_error` and `ProcessHost.errors` are gone.
+    2. Gateway: only frames that cannot be read are logged (INFO, text
+       frames included). Refusals answered `Rejected` for any other reason
+       (not client-sendable, no such actor) are not logged.
+    3. The thread hook logs at ERROR, ignores `SystemExit`, and still calls
+       a hook installed before it (pytest's) but not Python's default, which
+       would print the same traceback to stderr. `stop` puts the previous
+       hook back.
+    4. DCAM's unreadable frame format is a WARNING. The fatal Fault still
+       says the format changed; the log says why it could not be read.
+    5. NI's unreadable count at a stop is a WARNING, since 0 is kept and
+       would otherwise read as nothing played.
+    6. The recorder's writer thread is given the actor's context too. No
+       test reaches it: the one record it can write is the loop-gone error,
+       whose test drives `_run` directly.
+  - **Two things noticed and left alone:**
+    - The fake DCAM counts `dcamapi_uninit` after a failed init as misuse.
+      The adapter calls it on purpose, and its comment says why. The LG23
+      test fails `dcamdev_open` instead.
+    - `serve` prints "the gateway did not close in time" to stderr; Step 5
+      sends `serve`'s lines to the file.
+  - **LG25 checklist** (152 sites in 35 files, each read). Every site now
+    does one of the following:
+    - *Re-raises or translates:* codec, wire, config, `_api`, `ask`, the
+      buffer, every capture's cleanup path, the client's errors.
+    - *Becomes a `Rejected`, a Fault or an exit:*
+      - `device.py`, `source.py`, `image_streaming.py`, `recording.py`;
+      - the Coordinator's failed relaunch;
+      - `LaunchFailed` in `process.py`;
+      - exit statuses in `child.py` and `cli.py`;
+      - the recorder's and the frame threads' errors, passed to the actor.
+    - *Logs:*
+      - added here: the gateway (3), the link, the rig's close (2), the
+        recorder's late error, NI's count, DCAM's format, the uEye thread's
+        later failure;
+      - already logging: the heartbeat, the child's connect, and `serve`'s
+        restart, through `say`.
+    - *Says why in a comment:*
+      - added here: the link's close, `_bounded` and `_field` in
+        `child.py`, the gateway (3), the uEye wait's deadline, the client
+        (2), the monitor's demo;
+      - already there: the summary, `process.py` (4), the gateway's reply
+        address, the buffer's torn reads, DCAM's error text, the uEye
+        notify, the client's unreadable frame, the follower, the cancelled
+        opens.
+- *Step 5 (LG26–LG29), where it starts.* Not begun. Red first, as before.
+  - The `[logging]` table is parsed in `app/config.py`, beside the others;
+    it refuses unknown keys.
+  - `serve.py` starts `start_logging(<directory>/<date-time>/engine.log)`,
+    `faults=True`, and stops the writer on the way out.
+  - The console needs a handler at WARNING. `say` (`serve.py:35`) prints;
+    its lines must also reach the file at INFO.
+  - The stderr print at `serve.py:161` becomes a record.
+  - `rig.py:93` builds `ProcessHost()` with no `log=`; it takes
+    `LogSettings` with the run's folder.
+  - `config/rig.example.toml` shows the table; `logs/` goes in
+    `.gitignore`.
+  - Still open for the user, from Step 3: CLAUDE.md's faulthandler gotcha
+    and `Fail.CRASH`'s docstring disagree with what was seen here.
 
 ## Subsequent milestones
 

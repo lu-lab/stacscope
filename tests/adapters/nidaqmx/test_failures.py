@@ -4,6 +4,7 @@ Run with:  uv run --extra nidaqmx pytest tests/adapters/nidaqmx
 """
 
 import asyncio
+import logging
 
 import numpy as np
 import pytest
@@ -573,3 +574,17 @@ async def test_stop_after_close_is_still_safe(output):
     """N13. ``stop`` is safe in any state, and closed is one."""
     await output.close()
     await output.stop()
+
+
+async def test_lg23_a_count_that_cannot_be_read_at_stop_is_logged(playing, daq, caplog):
+    """The stop goes ahead whatever the count says, and keeps 0 as what
+    played. A count of 0 after an acquisition reads as nothing played, so
+    the log says why it is 0."""
+    caplog.set_level(logging.INFO, logger="stacscope.adapters.nidaqmx.signal_output")
+    daq.task("ao").out_stream.fail = OVERHEATED
+
+    await playing.stop()
+
+    assert playing.samples_played() == 0
+    [said] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "device too hot" in said.getMessage()

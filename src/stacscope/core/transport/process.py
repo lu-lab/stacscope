@@ -100,8 +100,6 @@ class ProcessHost:
         self._expected: dict[str, asyncio.Future] = {}
         self._children: dict[str, _Child] = {}
         self.endpoint = ""
-        self.errors: list[Exception] = []
-        """Frames that arrived but could not be delivered. Diagnostic."""
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._accept, self._interface, self._port)
@@ -250,7 +248,7 @@ class ProcessHost:
             raise LaunchFailed(f"{name}: {error}")
         if _field(frame, "ready") != address:
             raise LaunchFailed(f"{name}: the process did not start the device")
-        connection = Connection(reader, writer, self._wire, on_error=self.errors.append)
+        connection = Connection(reader, writer, self._wire, link=address)
         return _Child(name, address, process, connection)
 
     # --- death --------------------------------------------------------------

@@ -30,8 +30,9 @@ For another file format, copy this class and change what it writes.
 """
 
 import asyncio
-import contextlib
+import contextvars
 import json
+import logging
 import threading
 import time
 import traceback
@@ -45,6 +46,8 @@ import tifffile
 from stacscope.core.actors import Actor, Priority
 from stacscope.core.buffer import Frame, ImageBuffer, MetaField, Overrun
 from stacscope.core.protocol import FinishRecording, RecorderStarted, RecordingFinished
+
+_log = logging.getLogger(__name__)
 
 DEVICE_TICKS_TAG = 65000
 """TIFF tag holding a page's device time, in the device's raw ticks."""
@@ -134,7 +137,14 @@ class TIFFRecorder(Actor):
             "wall_time": datetime.fromtimestamp(wall / 1e9, UTC).isoformat(),
         }
         loop = asyncio.get_running_loop()
-        self._thread = threading.Thread(target=self._run, args=(loop,), name=f"TIFFRecorder {self.path.name}")
+        # Handed this actor's context, so its records carry this actor's
+        # address: only 3.14t passes it on to a new thread by itself.
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(loop,),
+            name=f"TIFFRecorder {self.path.name}",
+            context=contextvars.copy_context(),
+        )
         self._thread.start()
         self.report(RecorderStarted())
 
@@ -196,10 +206,17 @@ class TIFFRecorder(Actor):
                     error = exc
                 else:
                     error.add_note(f"closing the file also failed: {exc!r}")
-        # The loop may already be gone if the process is going down; nothing
-        # is left to tell then.
-        with contextlib.suppress(RuntimeError):
+        try:
             loop.call_soon_threadsafe(self._writer_ended, error)
+        except RuntimeError:
+            # The loop has gone, as it may when the process is going down:
+            # nobody is left to tell, so the log is told instead.
+            if error is not None:
+                _log.error(
+                    "the recorder writing %s failed after its event loop had closed",
+                    self.path,
+                    exc_info=error,
+                )
 
     def _writer_ended(self, error: BaseException | None) -> None:
         # URGENT: a failure mid-acquisition must reach the camera now, so the

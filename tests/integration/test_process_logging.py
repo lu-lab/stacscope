@@ -216,3 +216,21 @@ def test_lg18_a_child_that_cannot_reach_the_engine_says_so_in_its_file(tmp_path)
         address == "-" and message.startswith(f"no engine at 127.0.0.1:{port}")
         for address, message in records(folder / "engine.camera.log")
     )
+
+
+# --- LG21: a frame the child cannot deliver is in its file ---------------------------------
+
+
+async def test_lg21_a_frame_the_child_cannot_deliver_is_logged_in_its_file(run):
+    """A child's side of the link used to drop such a frame in silence. Sent
+    here through the host's end of the link, to an address nobody holds."""
+    folder, host, parent = run
+    device = await host.launch(parent, name="camera", factory=FaultyDevice)
+    host._children["camera"].connection.peer.ref_to("engine/camera/ghost").tell(StartDevice("fish", 1))
+    assert await ask(device, StartDevice("fish", 1), timeout=10) == DeviceReady()  # the link carries on
+
+    child = folder / "engine.camera.log"
+    assert await until(lambda: "ghost" in text(child), deadline=10)
+    [line] = [line for line in text(child).splitlines() if "ghost" in line]
+    assert " ERROR " in line and "link engine/camera: " in line
+    assert not hasattr(host, "errors")  # the engine's side logs too, and keeps no list

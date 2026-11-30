@@ -23,7 +23,7 @@ from the tasks saved in NI MAX when the rig starts.
 """
 
 import asyncio
-import contextlib
+import logging
 from collections.abc import Callable
 
 from stacscope.app.config import ConfigError, DeviceConfig, RigConfig, SourceConfig, check_triggers
@@ -40,6 +40,8 @@ it."""
 
 STATUS_TIMEOUT = 5.0
 """Seconds the rig waits for the Coordinator to answer ``GetStatus``."""
+
+_log = logging.getLogger(__name__)
 
 
 class Rig:
@@ -140,9 +142,13 @@ class Rig:
         which stops every device first, here and in processes of their own.
         Safe to call more than once."""
         if not self.coordinator.stopped.is_set():
-            with contextlib.suppress(AskTimeout):
+            # Gone on without: a close must finish. Said, because what it gave
+            # up on may still be running.
+            try:
                 if (await self.status()).state is CoordinatorState.RUNNING:
                     await ask(self.ref, StopAcquisition(), timeout=CLOSE_TIMEOUT, clock=self._clock)
+            except AskTimeout as exc:
+                _log.error("rig: closing without stopping the acquisition, which may still be running: %s", exc)
         # Its exit stops its devices first, last launched first, each waited
         # for, and reports none of them lost: a deliberate shutdown raises no
         # Faults (G8).
@@ -238,8 +244,14 @@ def _present(status: Status, name: str | None, *, source: bool) -> ActorRef:
 async def _stopped(actor: Actor) -> None:
     if not actor.stopped.is_set():
         actor.stop()
-        with contextlib.suppress(TimeoutError):
+        try:
             await asyncio.wait_for(actor.stopped.wait(), CLOSE_TIMEOUT)
+        except TimeoutError:
+            # Gone on without, as above: a close must finish.
+            _log.error(
+                "rig: %s did not stop within %s s; hardware it holds may still be open",
+                actor.ref.address, CLOSE_TIMEOUT,
+            )
 
 
 async def _either(*events: asyncio.Event) -> None:

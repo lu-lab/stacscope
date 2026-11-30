@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import ipaddress
 import itertools
+import logging
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -74,6 +75,8 @@ ROOT = ""
 # names a fresh reply address for every request: an answer to one of the
 # oldest is lost only after this many newer requests.
 _SENDERS = 1024
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -214,7 +217,7 @@ class Gateway(Actor):
             async for data in ws:
                 self.ref.tell(_Received(client, data), sender=None)
         except ConnectionClosed:
-            pass
+            pass  # how every connection ends; the client is let go below
         finally:
             client.gone = True
             writer.cancel()
@@ -222,7 +225,7 @@ class Gateway(Actor):
 
     def _received(self, client: "_Client", data: bytes | str) -> None:
         if isinstance(data, str):
-            self._refuse(client, None, "a frame is a binary message holding msgpack, not text")
+            self._bad_frame(client, None, "a frame is a binary message holding msgpack, not text")
             return
         try:
             # Every address in the frame, the sender's and any ref in the
@@ -230,7 +233,7 @@ class Gateway(Actor):
             # can only ever be answered itself.
             to, envelope, priority = self._wire.unpack(data, resolve=client.ref)
         except CodecError as exc:
-            self._refuse(client, _reply_address(client, data), f"bad frame: {exc}")
+            self._bad_frame(client, _reply_address(client, data), f"bad frame: {exc}")
             return
         msg, sender = envelope.msg, envelope.sender
         match msg:
@@ -251,6 +254,11 @@ class Gateway(Actor):
                     self._refuse(client, sender, f"no actor at {to!r} takes messages from clients")
                 else:
                     target.tell(msg, priority, sender=sender)
+
+    def _bad_frame(self, client: "_Client", reply: ActorRef | None, reason: str) -> None:
+        # INFO: the client's to fix, and it is told; the engine is unaffected.
+        _log.info("%s: refused a frame from client %s: %s", self.ref.address, client.prefix, reason)
+        self._refuse(client, reply, reason)
 
     def _refuse(self, client: "_Client", reply: ActorRef | None, reason: str) -> None:
         if reply is None:
@@ -332,6 +340,7 @@ class _Client:
     """One connection: its namespace, and the frames waiting for it."""
 
     def __init__(self, gateway: str, number: int, ws: ServerConnection, wire: Wire, queue: int) -> None:
+        self.gateway = gateway
         self.prefix = f"{gateway}/c{number}"
         self.ws = ws
         self.gone = False
@@ -357,8 +366,14 @@ class _Client:
             return
         try:
             frame = self._wire.pack(to, envelope, priority)
-        except CodecError:
-            return  # a message that cannot cross; until logging exists, it is dropped
+        except CodecError as exc:
+            # ERROR: an engine actor sent something no client can be sent,
+            # which is the engine's bug, not the client's.
+            _log.error(
+                "%s: dropped %s for %s, which cannot be encoded: %s",
+                self.gateway, type(envelope.msg).__name__, f"{self.prefix}/{to}", exc,
+            )
+            return
         try:
             self._frames.put_nowait(frame)
         except asyncio.QueueFull:
@@ -368,11 +383,17 @@ class _Client:
         """Cut the connection off: the client is too far behind."""
         if not self.gone:
             self.gone = True
+            _log.warning(
+                "%s: cut off client %s, more than %d frames behind",
+                self.gateway, self.prefix, self._frames.maxsize,
+            )
             # Aborted, not closed: a client that is not reading would not
             # read a close frame either, and a close waits for its answer.
             self.ws.transport.abort()
 
     async def write(self) -> None:
+        # A connection that has ended is let go by the server's task for it,
+        # which reads the same ending.
         with contextlib.suppress(ConnectionClosed):
             while True:
                 await self.ws.send(await self._frames.get())
@@ -406,4 +427,4 @@ def loopback(interface: str) -> bool:
     try:
         return ipaddress.ip_address(interface).is_loopback
     except ValueError:
-        return False
+        return False  # a host name, which could name any interface

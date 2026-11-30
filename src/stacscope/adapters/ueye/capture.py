@@ -19,7 +19,9 @@ process still holds.
 """
 
 import asyncio
+import contextvars
 import ctypes
+import logging
 import threading
 import time
 import warnings
@@ -36,6 +38,8 @@ memory, and its numpy dtype."""
 # RAW, not MONO: MONO passes through the camera's LUT and gamma (user,
 # decision 4). RAW10 sits in the low 10 bits of 16 (Y5); RAW12 and RAW16
 # only rescale the sensor's 10 bits (Y5), so they are not offered (user).
+
+_log = logging.getLogger(__name__)
 
 TRIGGER_EDGES = {"rising": "IS_SET_TRIGGER_LO_HI", "falling": "IS_SET_TRIGGER_HI_LO"}
 
@@ -290,7 +294,11 @@ class UEyeFrameCapture:
         self._loop = asyncio.get_running_loop()
         self._changed = asyncio.Event()
         self._stopping.clear()
-        self._consumer = threading.Thread(target=self._consume, name="ueye-frames", daemon=True)
+        # Handed the caller's context, so the thread's records carry the
+        # device's address: only 3.14t passes it on to a new thread by itself.
+        self._consumer = threading.Thread(
+            target=self._consume, name="ueye-frames", daemon=True, context=contextvars.copy_context()
+        )
         self._consumer.start()
 
     async def wait_frames(self, seen: int, timeout: float) -> int:
@@ -312,7 +320,7 @@ class UEyeFrameCapture:
             try:
                 await asyncio.wait_for(self._changed.wait(), remaining)
             except TimeoutError:
-                pass
+                pass  # the deadline: the next pass returns the count so far
 
     def stamps(self, first: int, n: int) -> np.ndarray:
         self._require_open()
@@ -644,8 +652,13 @@ class UEyeFrameCapture:
             self._check_triggers()
         except BaseException as exc:
             with self._state:
-                if self._failure is None:
+                first = self._failure is None
+                if first:
                     self._failure = exc
+            if not first:
+                # The caller hears only the first failure, and this one is
+                # why no more frames come.
+                _log.error("the frame thread ended on an error, after an earlier failure", exc_info=exc)
         finally:
             self._notify()
 

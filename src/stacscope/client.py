@@ -305,7 +305,7 @@ class Client:
                 if messages is not None:
                     messages.put(envelope.msg)
         except ConnectionClosed:
-            pass
+            pass  # every waiter is told below, and raises Disconnected
         finally:
             with self._lock:
                 self._gone = True
@@ -360,7 +360,7 @@ class Subscription:
         try:
             self._client._send(self._to, Unsubscribe(ActorRef(None, self._local)), None, Priority.NORMAL)
         except Disconnected:
-            pass
+            pass  # the engine let go of every subscription with the connection
         finally:
             with self._client._lock:
                 self._client._waiting.pop(self._local, None)

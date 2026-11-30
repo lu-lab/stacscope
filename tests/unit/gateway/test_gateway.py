@@ -1,4 +1,4 @@
-"""WS6–WS17 -- the gateway: one WebSocket endpoint for every outside client.
+"""WS6–WS17, LG19–LG20 -- the gateway: one WebSocket endpoint for every outside client.
 
 A client is anything outside the engine -- the CLI, a script, a Pycro-Manager
 hook, a browser page -- and the gateway is where its frames enter the actor
@@ -15,7 +15,9 @@ They run on the real clock, over real sockets, each wait with a deadline.
 
 import asyncio
 import contextlib
+import logging
 import time
+from dataclasses import dataclass
 
 import msgpack
 import numpy as np
@@ -87,10 +89,18 @@ class FakeCoordinator(Actor):
         self.publish(status)
 
 
+@dataclass(frozen=True)
+class Unsendable:
+    """A message no codec knows: it cannot be sent to a client."""
+
+    why: str
+
+
 class Spy(Actor):
     """A device or source. Records what reaches it, with its sender's address.
-    Answers ``SetSaveDirectory`` with a ``Rejected`` naming the sender, and
-    ``GetShortestTriggerPeriod`` once ``release`` is set."""
+    Answers ``SetSaveDirectory`` with a ``Rejected`` naming the sender,
+    ``GetShortestTriggerPeriod`` once ``release`` is set, and ``GetStatus``
+    with an ``Unsendable``."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -102,6 +112,8 @@ class Spy(Actor):
         match msg:
             case SetSaveDirectory():
                 self.reply(Rejected(f"from {self.sender.address}"))
+            case GetStatus():
+                self.reply(Unsendable("not registered"))
             case GetShortestTriggerPeriod():
                 asker = self.sender
                 await self.release.wait()
@@ -650,3 +662,66 @@ def test_ws17_an_interface_other_than_loopback_is_refused(interface):
 @pytest.mark.parametrize("interface", ["127.0.0.1", "::1", "localhost"])
 def test_ws17_loopback_interfaces_are_accepted(interface):
     Gateway(ActorRef(None, "coordinator"), interface=interface)
+
+
+# --- LG19–LG20: what the gateway logs ----------------------------------------------
+
+GATEWAY = "stacscope.core.gateway.gateway"
+
+
+def logged(caplog, level: int) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == GATEWAY and r.levelno == level]
+
+
+async def test_lg19_a_message_that_cannot_be_encoded_for_a_client_is_logged_and_the_sender_carries_on(
+    engine, clients, caplog
+):
+    """A message for a client that cannot be encoded never reaches it, and the
+    actor that sent it must not die of it; until now it vanished. The log
+    says what it was, for whom, and why."""
+    caplog.set_level(logging.INFO, logger=GATEWAY)
+    client = await clients()
+
+    await client.send("coordinator/cam", GetStatus(), sender="ask-1")
+    await until(lambda: logged(caplog, logging.ERROR), "the drop is logged")
+    await client.nothing()
+
+    [said] = logged(caplog, logging.ERROR)
+    assert said.startswith("gateway: ")
+    assert "Unsendable" in said and "gateway/c1/ask-1" in said and "not a registered message" in said
+    await client.send("coordinator/cam", SetSaveDirectory("x"), sender="ask-2")
+    assert (await client.recv())[0] == "ask-2"  # the camera carries on
+    assert engine.cam.exit_error is None
+
+
+async def test_lg20_a_client_cut_off_for_falling_behind_is_logged_at_warning(engine, gateway, clients, caplog):
+    """WS14's cut-off, which a client sees only as its connection ending."""
+    caplog.set_level(logging.INFO, logger=GATEWAY)
+    stalled = await clients(max_queue=1)
+    await stalled.send("coordinator", Subscribe(address("events")))
+    big = DeviceStatus("x" * 100_000, False, False, False, None)
+    sent = 0
+    while gateway.clients == 1:
+        assert sent < 4000, "the stalled client was never cut off"
+        for _ in range(4):
+            sent += 1
+            engine.coordinator.change(engine.status(CoordinatorState.IDLE, sent, extra=(big,)))
+        await asyncio.sleep(0.005)
+
+    [said] = logged(caplog, logging.WARNING)
+    assert said.startswith("gateway: ") and "gateway/c1" in said and "8 frames" in said
+
+
+@pytest.mark.parametrize(("data", "why"), [(b"\xc1", "bad frame: "), ("GetStatus please", "not text")])
+async def test_lg20_a_clients_bad_frame_is_logged_at_info(engine, clients, caplog, data, why):
+    """A client getting its frames wrong is the client's to fix: INFO, not a
+    warning about the engine."""
+    caplog.set_level(logging.INFO, logger=GATEWAY)
+    client = await clients()
+
+    await client.ws.send(data)
+    await client.recv()
+
+    [said] = logged(caplog, logging.INFO)
+    assert said.startswith("gateway: ") and "gateway/c1" in said and why in said
+    assert not logged(caplog, logging.WARNING) and not logged(caplog, logging.ERROR)

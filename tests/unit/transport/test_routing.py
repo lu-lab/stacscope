@@ -249,7 +249,7 @@ async def test_a_connection_lets_go_of_its_socket_when_the_stream_ends():
     accepted: asyncio.Future = asyncio.get_running_loop().create_future()
 
     async def on_client(reader, writer):
-        accepted.set_result(Connection(reader, writer, wire))
+        accepted.set_result(Connection(reader, writer, wire, link="far"))
 
     server = await asyncio.start_server(on_client, "127.0.0.1", 0)
     host, port = server.sockets[0].getsockname()[:2]

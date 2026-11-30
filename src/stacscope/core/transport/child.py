@@ -1,8 +1,9 @@
 """The far side of a process boundary: one actor, one link home.
 
 Run as ``python -m stacscope.core.transport.child <endpoint> <token> <address>``
-by ``ProcessHost``. A fresh interpreter, holding nothing of the parent's but
-the factory it is sent.
+by ``ProcessHost``, followed by the log's settings when it has any. A fresh
+interpreter, holding nothing of the parent's but the factory it is sent.
+With a log folder, the process writes its own log there, crashes included.
 
 Every wait while starting is bounded, and every ending is an exit. A child
 that cannot reach its endpoint, or is never told what to be, exits rather than
@@ -13,12 +14,15 @@ camera open is worse than no child at all.
 """
 
 import asyncio
+import logging
+import os
 import pickle
 import sys
 
 import msgpack
 
 from stacscope.core.actors import Actor, ActorDied, Priority, describe, spawn
+from stacscope.core.diagnostics import LogSettings, log_file, start_logging
 from stacscope.core.protocol import MESSAGES
 from stacscope.core.transport.codec import Codec
 from stacscope.core.transport.stream import (
@@ -38,6 +42,8 @@ UNINSTRUCTED = 11
 """Reached it, but was never told what to be."""
 UNBUILT = 12
 """Told what to be, and could not be it. The parent is given the reason."""
+
+_log = logging.getLogger(__name__)
 
 
 async def serve(
@@ -95,7 +101,9 @@ async def _connect(endpoint: str, timeout: float):
     try:
         return await asyncio.wait_for(asyncio.open_connection(host, int(port)), timeout)
     except (OSError, TimeoutError, ValueError) as exc:
+        # Printed as well: with no engine, nobody may be reading the log.
         print(f"no engine at {endpoint}: {exc!r}", file=sys.stderr)
+        _log.error("no engine at %s: %r", endpoint, exc)
         return None
 
 
@@ -149,10 +157,32 @@ def _field(frame: bytes | None, name: str) -> object:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print(f"usage: python -m {__spec__.name} <endpoint> <token> <address>", file=sys.stderr)
+    if len(argv) < 3:
+        print(
+            f"usage: python -m {__spec__.name} <endpoint> <token> <address> [log settings]",
+            file=sys.stderr,
+        )
         return 2
-    return asyncio.run(serve(*argv))
+    endpoint, token, address, *rest = argv
+    try:
+        settings = LogSettings.from_arguments(rest)
+    except SystemExit:  # argparse's way of refusing; this is the only caller
+        return 2
+    writer = None
+    if settings is not None:
+        writer = start_logging(
+            log_file(settings.folder, address),
+            level=settings.level,
+            levels=settings.levels,
+            trace=settings.trace,
+            faults=True,
+        )
+        _log.info("process %d for %s, Python %s", os.getpid(), address, sys.version.split()[0])
+    try:
+        return asyncio.run(serve(endpoint, token, address))
+    finally:
+        if writer is not None:
+            writer.stop()
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ from stacscope.core.actors import (
     HeartbeatPolicy,
     adopt,
 )
+from stacscope.core.diagnostics import LogSettings
 from stacscope.core.protocol import MESSAGES
 from stacscope.core.transport.codec import Codec
 from stacscope.core.transport.stream import Connection, read_frame, runtime_address, send_frame
@@ -72,6 +73,10 @@ class ProcessHost:
 
     Bound to the loopback interface: a child is a local process, and the token
     is what distinguishes it from anything else that can reach the port.
+
+    With ``log``, each child writes its own log into ``log.folder``, in the
+    file ``log_file`` names for its address; a relaunched child adds to it.
+    Without, a child writes no log, and only warnings reach its stderr.
     """
 
     def __init__(
@@ -82,7 +87,9 @@ class ProcessHost:
         connect_timeout: float = 15.0,
         heartbeat: HeartbeatPolicy = DEFAULT_HEARTBEAT,
         python: str | None = None,
+        log: LogSettings | None = None,
     ) -> None:
+        self._log = log
         self._interface = interface
         self._port = port
         self._connect_timeout = connect_timeout
@@ -139,8 +146,9 @@ class ProcessHost:
         token = secrets.token_hex(16)
         arrived: asyncio.Future = asyncio.get_running_loop().create_future()
         self._expected[token] = arrived
+        logging = self._log.arguments() if self._log is not None else []
         process = await asyncio.create_subprocess_exec(
-            self._python, "-m", CHILD_MODULE, self.endpoint, token, address, **_own_group()
+            self._python, "-m", CHILD_MODULE, self.endpoint, token, address, *logging, **_own_group()
         )
         try:
             child = await self._bootstrap(process, name, address, arrived, payload)

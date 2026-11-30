@@ -19,17 +19,28 @@ Importing STACScope sets up nothing; a program that runs it (stacscope serve,
 or a device's own process) starts the log with ``start_logging``.
 """
 
+import argparse
+import faulthandler
 import logging
 import logging.handlers
 import queue
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from stacscope.core.actors.ref import current_sender
 from stacscope.core.actors.summary import TRACE
 
-__all__ = ["NO_ADDRESS", "TRACE", "LineFormat", "LogWriter", "start_logging"]
+__all__ = [
+    "NO_ADDRESS",
+    "TRACE",
+    "LineFormat",
+    "LogSettings",
+    "LogWriter",
+    "log_file",
+    "start_logging",
+]
 
 NO_ADDRESS = "-"
 """The address of a record logged from outside any actor."""
@@ -110,12 +121,25 @@ class LogWriter:
         root.addHandler(self._queuing)
         self._listener.start()
         self._stopped = False
+        self._faults = None
+
+    def report_faults_to(self, path: str | Path) -> None:
+        """Have ``faulthandler`` report a fatal error to the file at ``path``
+        until this writer stops."""
+        # A handle of its own, opened to add: faulthandler writes to the file
+        # descriptor directly, from a dying process, and must not share the
+        # handler's stream, which the writer thread may be in the middle of.
+        self._faults = open(path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop
+        faulthandler.enable(file=self._faults, all_threads=True)
 
     def stop(self) -> None:
         """Write what is queued, then close. Safe to call more than once."""
         if self._stopped:
             return
         self._stopped = True
+        if self._faults is not None:
+            faulthandler.disable()
+            self._faults.close()
         logging.getLogger().removeHandler(self._queuing)
         self._listener.stop()  # returns once the queue is written
         for handler in self._handlers:
@@ -130,13 +154,65 @@ def start_logging(
     level: int | str = logging.INFO,
     levels: Mapping[str, int | str] | None = None,
     trace: bool = False,
+    faults: bool = False,
 ) -> LogWriter:
     """Start writing this process's log to the file at ``path``, creating its
     folder if need be and adding to the file if it exists. ``level``,
-    ``levels`` and ``trace`` are as for ``LogWriter``. Returns the writer;
-    call its ``stop`` before the process ends."""
+    ``levels`` and ``trace`` are as for ``LogWriter``. With ``faults``, a
+    fatal error that kills the process (a crash in a driver) is reported in
+    the same file, by ``faulthandler``, until the writer stops. Returns the
+    writer; call its ``stop`` before the process ends."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     file = logging.FileHandler(path, mode="a", encoding="utf-8")
     file.setFormatter(LineFormat())
-    return LogWriter([file], level=level, levels=levels, trace=trace)
+    writer = LogWriter([file], level=level, levels=levels, trace=trace)
+    if faults:
+        writer.report_faults_to(path)
+    return writer
+
+
+def log_file(folder: str | Path, address: str) -> Path:
+    """Where the process holding the actor at ``address`` writes its log, in
+    the run's ``folder``: the address with each ``/`` read as ``.``."""
+    return Path(folder) / f"{address.replace('/', '.')}.log"
+
+
+@dataclass(frozen=True)
+class LogSettings:
+    """How a process the engine launches is to log: into the run's
+    ``folder``, at ``level``, with ``levels`` for individual loggers, and the
+    message trace if ``trace``. Plain data, so it can cross to the process on
+    its command line (``arguments``, ``from_arguments``)."""
+
+    folder: Path
+    level: str = "INFO"
+    levels: Mapping[str, str] = field(default_factory=dict)
+    trace: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "folder", Path(self.folder))
+        object.__setattr__(self, "levels", dict(self.levels))
+
+    def arguments(self) -> list[str]:
+        """These settings as command-line arguments."""
+        args = ["--log-folder", str(self.folder), "--log-level", self.level]
+        for name, level in self.levels.items():
+            args += ["--log-level-for", f"{name}={level}"]
+        if self.trace:
+            args.append("--log-trace")
+        return args
+
+    @classmethod
+    def from_arguments(cls, argv: Sequence[str]) -> "LogSettings | None":
+        """The settings ``arguments`` wrote, or ``None`` if there are none."""
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--log-folder")
+        parser.add_argument("--log-level", default="INFO")
+        parser.add_argument("--log-level-for", action="append", default=[])
+        parser.add_argument("--log-trace", action="store_true")
+        parsed = parser.parse_args(argv)
+        if parsed.log_folder is None:
+            return None
+        levels = dict(pair.split("=", 1) for pair in parsed.log_level_for)
+        return cls(parsed.log_folder, parsed.log_level, levels, parsed.log_trace)

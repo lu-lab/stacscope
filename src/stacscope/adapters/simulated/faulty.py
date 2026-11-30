@@ -6,6 +6,7 @@ seen in practice from C libraries behind a ctypes layer, and the same harness
 is what the DCAM adapter will be put through when it arrives.
 """
 
+import faulthandler
 import os
 import pathlib
 import signal
@@ -24,6 +25,11 @@ class Fail(Enum):
     """A real segmentation fault -- the reason a device gets a process of its
     own in the first place. No Python runs afterwards, so nothing in the
     process can report it, and the parent has only the exit status to go on."""
+    SIGNAL = "signal"
+    """A fatal signal raised inside the process, as an access violation in a
+    driver raises one. Unlike ``CRASH``, Python's fault handler sees it, so
+    where the log has enabled it, the crash is reported in the log. Whether
+    the process then ends is not something to rely on (see ``_crash``)."""
     RAISE = "raise"
     """An ordinary exception in a handler. The device dies, the process lives
     long enough to say why."""
@@ -88,6 +94,8 @@ class FaultyDevice(Actor):
         match self.fail:
             case Fail.CRASH:
                 _crash()
+            case Fail.SIGNAL:
+                faulthandler._sigsegv()
             case Fail.RAISE:
                 raise RuntimeError("the driver reported an unrecoverable error")
             case Fail.EXIT:

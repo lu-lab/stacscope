@@ -4973,6 +4973,35 @@ Step 5, the app
   - LG12's "heartbeats are left out" holds by construction (the runtime
     answers them before dispatch), so the test pins it rather than catching
     a mutant.
+- *Step 3 (LG14–LG18, 2026-11-30).* `LogSettings` and `log_file` in
+  `core/diagnostics`; `ProcessHost(log=...)` passes the settings on the
+  child's command line, and the child's `main` starts its own log, with
+  `faulthandler` writing to it. The tests are
+  `tests/integration/test_process_logging.py`. Red first (6 of 8; the two
+  that held were the file name and the settings' round trip, written just
+  before), then eleven mutants, each caught once LG18 was strengthened: a
+  child ignoring the level survived at first, because INFO is the default
+  too. Five runs in a row green; 1050 green on 3.14t and 3.14. The rig does
+  not pass `log=` yet: Step 5.
+  - **LG16 is tested by a real crash**, not checked indirectly as the list
+    allowed. `FaultyDevice` gained `Fail.SIGNAL`, a SIGSEGV raised inside
+    the process (`faulthandler._sigsegv`). On this machine, 3.14t and 3.14
+    both write faulthandler's report and exit with status 3, with an event
+    loop and threads running; probed alone, then in the suite. CLAUDE.md's
+    gotcha, and `Fail.CRASH`'s docstring, say 3.14t survives a fatal signal
+    it raises on itself. That was not seen here; left as it is for the user.
+  - *Judgment calls, for the user:*
+    1. A child's file is its address with `/` read as `.`
+       (`coordinator.camera.log`). Names are unique only among siblings, so
+       `a.b/c` and `a/b.c` would share a file; no such names exist.
+    2. `faulthandler` writes through its own handle on the same file,
+       opened to add, so it never shares the writer thread's stream.
+    3. A child logs its process ID and Python version at INFO when its log
+       starts. Added so LG18 can tell the level was applied; it is also the
+       first thing to know when reading a child's file.
+    4. A child launched with no `log` writes no file, as tests' children do.
+    5. At a crash, records still queued for the writer thread are lost;
+       only faulthandler's report is certain.
 
 ## Subsequent milestones
 

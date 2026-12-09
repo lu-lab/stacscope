@@ -5125,6 +5125,141 @@ Step 5, the app
   - Still open for the user, from Step 3: CLAUDE.md's faulthandler gotcha
     and `Fail.CRASH`'s docstring disagree with what was seen here.
 
+### On the hardware *(2026-12-08, by Claude, unattended)*
+
+Run at `1d5822f` on the instrument dev box. The user allowed the cameras,
+then DAQ pulses into their triggers with the analog outputs at 0 V, for that
+session only. **No code was changed.** Findings HL1–HL8 await the user. The
+run logs are on that machine only, in `logs/2026-12-08_*`.
+
+**Logging passed on the hardware.** Beyond the suites:
+- Each process wrote its own file, and every process that failed left its
+  traceback in it.
+- A killed uEye process (idle) was logged as lost at once. Its relaunch took
+  2.3 s and appended to the same file (LG17).
+- A fault from the Flash's own recorder (a file overfilled on purpose: 3410
+  of 3720 frames) was logged in both files it should be.
+- Ctrl-C during an acquisition closed everything, with `serve` exiting 0,
+  with the simulated source and with the DAQ.
+- **Logging does not disturb the output (LG4).** At `--trace --log-level
+  DEBUG`, three clients sent 68 387 requests during a 30 s acquisition, and
+  `engine.log` took 138 035 lines (23 MB). The DAQ never ran dry, and the
+  Flash recorded 18 600 frames of 18 600.
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| default, 3.14t | 1090 | | |
+| `tests/adapters/dcam`, `ueye` (fakes) | 319, 280 | | 106, 3 |
+| `tests/hardware/dcam` | 173 | | 9 |
+| `tests/hardware/nidaqmx` (H10 not wired) | 47 | | 6 |
+| `tests/hardware/ueye` | 116 | 9 (HL2) | 4 |
+| `tests/hardware/rig` (G13) | | 1 (HL2) | |
+
+G13's Flash recorded 3100 of 3100 frames, with no fault. The NI timing
+measurements match the last recorded run (2026-10-03).
+
+#### Findings
+
+**HL1. On the NI board, only the first acquisition of a launch works. The
+second loses the timing source.** Seen every time.
+- *Seen:* the source dies at WARMUP with `RuntimeError('nothing has been
+  written: there is nothing to play')`.
+- *Cause:* once a pair of tasks has played and been stopped, drained or not,
+  DAQmx reads `space_avail` as 0 on both. `WaveformSource._commit` takes 0
+  before output has started to mean the pre-roll has filled the buffer, and
+  calls `go` with nothing written. `Dev1-sim` reads 0 too, so a test for it
+  needs no hardware.
+- *Why it was missed:* H1 found that the raw tasks take writes again after a
+  stop, and concluded "a second acquisition needs no reload". The adapter
+  asks for space first, and that is what reads 0. The port contract checks
+  the space after `configure`, never after a second `arm`. G13 runs one
+  acquisition.
+- *Until it is fixed:* relaunch the source (`stacscope relaunch source`)
+  once it is lost, and **send every waveform again**: the new source has
+  none. Run so, the next acquisition was right (620 frames of 620).
+- *Remedy probed, not applied:* `TASK_UNRESERVE` then `TASK_COMMIT` on both
+  tasks before each arm. The space then read 5000 for four runs in a row, on
+  `Dev1` and `Dev1-sim`, and the calls took 1.3 ms. `TASK_COMMIT` alone does
+  nothing. *For the user before it is used:* what the analog outputs do
+  while the tasks are unreserved was not measured, and they drive the
+  galvos. The alternative, counting free space in the adapter when nothing
+  has been written since `arm`, never unreserves; but on `Dev1-sim` a write
+  after a stop was refused, so it may work only on the real board.
+- *Draft acceptance tests, not approved:*
+  - The port contract: after a run and a stop, `arm` gives the whole buffer
+    again, whether or not the run was drained.
+  - The port contract: a second run plays what is written to it.
+  - The NI adapter over `Dev1-sim`: three acquisitions through
+    `WaveformSource`.
+  - On the hardware: G13 runs two acquisitions in one launch.
+
+**HL2. The uEye gets no triggers from `Dev1/port0/line2`.** It looks like the
+wiring, which only the user can check; not a regression.
+- All ten failures are tests triggered by the DAQ. Y1 and Y9 among them use
+  the vendor's driver with none of our code. Every free-running and
+  software-triggered uEye test passes.
+- The board drives the line (it reads back high and low), but the camera's
+  own report of its trigger input (`IS_GET_TRIGGER_STATUS`) stayed 0. That
+  report was not checked against a signal known to arrive.
+- *Not explained:* Z1 `[daq]` failed as `FramesLost: 1 frame(s) lost after
+  frame 0`, rather than with no frames. Four further tries, two with pulses
+  and two without, gave nothing at all.
+- No other DAQ line was tried: what they drive was not known.
+- So no frame the uEye took on a trigger has been through the new code.
+  Rerun `tests/hardware/ueye` and G13 once it is wired.
+
+**HL3. A launch that fails takes 5 s to exit, in silence.**
+`ProcessHost._bootstrap` raises without closing the failed child's socket,
+so `ProcessHost.close` waits out `STOP_GRACE` on `wait_closed` and swallows
+the timeout. Reproduced in simulation: 5.01 s, or 0.00 s with the socket
+closed first.
+
+**HL4. "heard by N" can't show that nobody heard.** The gateway always
+subscribes to the Coordinator, so under `serve` a fault reads "heard by 1"
+with no client subscribed. Showing that was the count's purpose (LG11).
+
+**HL5. The log omits acquisitions and refusals.** At INFO, nothing in
+`engine.log` says that an acquisition started or stopped (by design,
+perhaps: a routine experiment's record is the session model's). A refusal
+("required device lost") is in no log, because an answer to a client is
+handled by no actor, so not even the trace has it.
+
+**HL6. A failed launch is hard to read on the console.** It shows two
+tracebacks, and the last line nests one `repr` in another, so a path has
+eight backslashes where it should have one.
+
+**HL7. Two names.** A child's first line is logged as `__main__`, not
+`stacscope.core.transport.child`, so `[logging] levels` can't name it. In
+the trace, the gateway's lines show a client as `<..._Client object at
+0x...>`, not as `c1`.
+
+**HL8. The uEye suite deletes the rig's save directory.** W4's `record_dir`
+fixture removes `E:/stacscope_tests` when it leaves it empty. `rig.toml`
+there saves to it, so the next `serve` fails to launch. It was found missing
+at the start of this session.
+
+#### Claude's judgment calls
+
+1. **HL1 was not fixed**, though the remedy was probed. The tests could be
+   finished without it, it changes how the board is driven, and a build
+   starts with an approved list.
+2. **The whole NI and camera hardware suites were run**, not only G13,
+   because LG23 changed all three adapters. The NI suite's samples were read
+   first: all 0 V and low.
+3. **`SPIM_*` tasks were never loaded.** `serve` ran `config/rig.toml` with
+   the task names replaced by test-owned tasks, deleted afterwards.
+4. **The uEye's process was killed once, idle**, beyond the kills in the Y7
+   and Z4 tests. The Flash's never was.
+5. **`E:/stacscope_tests` was recreated**, and left empty.
+6. **The test scripts were not kept.** Each finding says enough to write it
+   again.
+7. **Pushed to a branch, not `main`**, for the user to merge.
+
+*To revert:* the commit that added this section changes only notes
+(`CLAUDE.md`, this file and `notes/instrument-dev-box.md`), so `git revert`
+on it undoes everything in the repository. On the dev box, the only things
+left are the empty `E:/stacscope_tests` and the folders in `logs/`.
+
 ## Subsequent milestones
 
 **Status, 2026-10-01: Milestones 1–5 are done, and so are the buffer

@@ -20,18 +20,23 @@ it the "SPIM engine".
 the authority on optics, hardware timing and design intent. Ask rather than
 guess; they answer precisely.
 
-## Status (2026-11-30)
+## Status (2026-12-08)
 
 - Done: M1–M6 (actor runtime, buffer, devices, process boundary, real
   adapters for the PCI-6733 / DCAM / uEye, the WebSocket gateway), the
   buffer recorder, the monitor, the rig config, and device properties
   (DP1–DP36; DPH1–DPH4 passed on the hardware 2026-10-06). Judgment calls
   1–17 in the plan's "Device properties → Built" sections await the user.
-- **Hardware testing is paused.** Expect no hardware on this machine.
+- **Hardware testing is paused**, but for one session on the instrument dev
+  box (2026-12-08), whose findings HL1–HL8 (the plan's "Logging → On the
+  hardware") and judgment calls await the user. The worst is **HL1:
+  on the NI board only the first acquisition of a launch works**. HL2: the
+  uEye gets no triggers there, likely its wiring. Expect no hardware on any
+  other machine.
 - Logging (LG1–LG29, the plan's "Logging") is done: `stacscope serve`
   writes a folder per run under the rig config's `[logging] directory`
   (`logs/` by default). Judgment calls in each step's "Built" note await
-  the user. Nothing is in progress. Open items, unordered: the session model (expected as a recording session config
+  the user. Nothing is in progress. Open items, unordered: HL1–HL8, the session model (expected as a recording session config
   interface), checking a waveform against the cameras' timing floors, ETL
   waveforms, the emergency halt (parked as Claude's undecided proposal in
   the plan's core review). Ask before starting one. **Every build starts

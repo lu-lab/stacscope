@@ -43,6 +43,9 @@ instrument's own hardware attached, not the control PC.
 | `Dev1/port0/line2` | uEye trigger in | ThorCamTrigger | uEye Y/Z/W tests, G13 |
 | `Dev1/port0/line1` | PFI9 (ctr0 gate) | — (feedback only) | H10 |
 
+**On 2026-12-08 the uEye got no triggers from line 2** (the plan's HL2):
+check that connection before running anything that triggers the uEye.
+
 The P0.1→PFI9 wire is moved by hand. Ask the user whether it is in place
 before relying on it. **The PCI-6733 has only PFI0–PFI9.** The pin some
 connector blocks label "PFI12 / CTR 0 OUT" is counter 0's *output*, which
@@ -72,6 +75,9 @@ These held through every hardware session. The user decided each one.
   NEGATIVE, no subarray).
 - **Close buffer monitors between runs.** A monitor holds its buffer's name,
   so the next `Rig.start` fails with `FileExistsError`.
+- **Check that `E:/stacscope_tests` exists before `stacscope serve`.** The
+  uEye suite deletes it when it is left empty (HL8), and the cameras then
+  refuse to launch.
 
 ## The hardware suites
 

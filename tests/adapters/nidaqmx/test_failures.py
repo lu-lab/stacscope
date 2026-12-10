@@ -495,9 +495,10 @@ async def test_a_gap_already_reported_is_not_reported_again_by_stop(playing, daq
 
 
 async def test_a_gap_reported_in_one_acquisition_does_not_silence_the_next(playing, daq):
-    """The tasks play again after a stop without being reloaded (Step 3, H1),
-    so one adapter serves many acquisitions, and what was said about the last
-    one's gap says nothing about this one's."""
+    """The tasks play again after a stop without being reloaded (Step 3, H1;
+    once ``arm`` has unreserved and committed them, HL1), so one adapter
+    serves many acquisitions, and what was said about the last one's gap says
+    nothing about this one's."""
     daq.ran_dry(REGEN_STOPPED)
     with pytest.raises(Underflow):
         playing.space_available()

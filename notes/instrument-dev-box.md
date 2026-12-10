@@ -43,6 +43,9 @@ instrument's own hardware attached, not the control PC.
 | `Dev1/port0/line2` | uEye trigger in | ThorCamTrigger | uEye Y/Z/W tests, G13 |
 | `Dev1/port0/line1` | PFI9 (ctr0 gate) | — (feedback only) | H10 |
 
+**On 2026-12-08 the uEye got no triggers from line 2** (the plan's HL2):
+check that connection before running anything that triggers the uEye.
+
 The P0.1→PFI9 wire is moved by hand. Ask the user whether it is in place
 before relying on it. **The PCI-6733 has only PFI0–PFI9.** The pin some
 connector blocks label "PFI12 / CTR 0 OUT" is counter 0's *output*, which
@@ -72,6 +75,57 @@ These held through every hardware session. The user decided each one.
   NEGATIVE, no subarray).
 - **Close buffer monitors between runs.** A monitor holds its buffer's name,
   so the next `Rig.start` fails with `FileExistsError`.
+- **Check that `E:/stacscope_tests` exists before `stacscope serve`.** The
+  uEye suite deletes it when it is left empty (HL8), and the cameras then
+  refuse to launch.
+
+## Re-arming the board between acquisitions
+
+**A check of the analog outputs (the galvos and the ETL) during re-arm is
+required on the real board before the instrument is used for imaging.**
+Nobody has made it.
+
+Why (the plan's HL1, fixed 2026-12-10): once the analog and digital output
+tasks have played and been stopped, DAQmx reads their free space as 0 until
+they are unreserved and committed again. Before the fix only the first
+acquisition of a launch worked. Now `NiSignalOutput.arm` unreserves both
+tasks (digital first), then commits both (analog first), whenever anything
+has been written since they were last committed. In practice that is every
+acquisition after the first. The first acquisition of a launch drives the
+board exactly as before.
+
+What is known: on the dev box's `Dev1` (a PCI-6733) and on `Dev1-sim`, on
+2026-12-08, the four calls took about 1.3 ms, and the free space then read
+the whole buffer on four runs in a row. Analog output was held at 0 V
+throughout.
+
+What is not known:
+- What each AO line does while its task is unreserved. It may hold its last
+  value, jump to 0 V, or glitch. For a galvo or the ETL, any of those moves
+  the sheet or the focus between acquisitions, and the change may also show
+  in the first frames of the next one.
+- Whether the instrument's board behaves like the dev box's. Check which
+  board the control PC calls `Dev1` before relying on any of the above.
+
+The check, on the instrument, by its users:
+1. Put a scope on each AO line (ETL, Scan1–Scan4), or watch them in a way
+   that shows a short glitch. Start with the outputs at a value that is not
+   0 V, so a jump to 0 V can be seen.
+2. Run two acquisitions in one launch. Watch the lines from the end of the
+   first, through the second `StartAcquisition` (that is when `arm` runs),
+   to the first cycle of the second.
+3. Confirm the same thing in imaging data: the second acquisition's first
+   frames must match the first acquisition's.
+4. Record what you saw in the plan's HL1, whatever the result. If a line
+   jumped, the options to raise are: end every COOLDOWN at the value the
+   unreserve leaves (if that value is fixed and safe), or the rejected
+   alternative (counting free space in the adapter without unreserving).
+   The second must first be shown to work on the physical board, since
+   `Dev1-sim` refused a write after a stop.
+
+G13 (`tests/hardware/rig`) now runs two acquisitions in one launch (HR8). Its
+analog outputs are all 0 V, so it shows that the second acquisition runs. It
+cannot show what the galvos do.
 
 ## The hardware suites
 

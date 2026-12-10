@@ -126,6 +126,9 @@ class NiSignalOutput:
         self._reported = False
         self._last_generated = 0
         self._played_at_stop: int | None = None
+        self._buffer_used = False
+        """Whether anything has been written since the tasks were last
+        committed: the next ``arm`` must then commit them again."""
         self._ao = None
         self._do = None
         self._closed = False
@@ -175,13 +178,50 @@ class NiSignalOutput:
             task.control(TaskMode.TASK_COMMIT)
 
     async def arm(self) -> None:
+        """Prepare a fresh stream. If anything has been written since the
+        board was last committed, both tasks are unreserved and committed
+        again first, to empty their buffers; a driver refusal is raised
+        as the driver's error, and the next ``arm`` tries again."""
         self._open()
+        if self._buffer_used:
+            self._recommit()
+            self._buffer_used = False
         self._written = 0
         self._last = None
         self._playing = False
         self._draining = False
         self._reported = False
         self._played_at_stop = None
+
+    def _recommit(self) -> None:
+        # Once a pair of tasks has played and been stopped, drained or not,
+        # DAQmx reads both buffers' free space as 0 until the tasks are
+        # unreserved and committed again; a commit alone does nothing. Seen on
+        # Dev1 and on the simulated Dev1-sim, 2026-12-08: the four calls took
+        # about 1.3 ms, and the space then read the whole buffer on four runs
+        # in a row. The unreserve should also drop samples written but never
+        # played, which would otherwise lead the next run: DAQmx's task model
+        # gives the buffer back on unreserve. That part was not observed.
+        #
+        # NOT MEASURED: what the analog outputs (galvos, ETL) do while the
+        # tasks are unreserved. That is why it is done only after something
+        # was written, so the first acquisition of a launch never does it. The
+        # check on the real board is in notes/instrument-dev-box.md, under
+        # "Re-arming the board between acquisitions".
+        #
+        # Rejected: counting free space here, without unreserving, whenever
+        # nothing has been written since `arm`. On Dev1-sim a write after a
+        # stop was refused, so that may work only on the physical board.
+        #
+        # The slave is released first, then both are committed in the order
+        # `configure` commits them. Nothing is reset until both commits have
+        # taken, so a refusal anywhere leaves `_buffer_used` set and the next
+        # arm starts the sequence again.
+        for task in (self._do, self._ao):
+            task.control(TaskMode.TASK_UNRESERVE)
+        for task in (self._ao, self._do):
+            task.control(TaskMode.TASK_COMMIT)
+        _log.debug("unreserved and committed %s and %s again", self._ao_task, self._do_task)
 
     def space_available(self) -> int:
         self._open()
@@ -233,6 +273,9 @@ class NiSignalOutput:
             raise ValueError(f"{samples} samples do not fit in {space} free")
         # Never auto-start: the first write must not be what starts the AO
         # task, or it would clock out before the digital lines are waiting.
+        # Marked before the driver sees anything: a write refused half-way may
+        # still have left samples in one task's buffer.
+        self._buffer_used = True
         with self._translated():
             self._ao.write(_for_driver(ao), auto_start=False)
             self._do.write(_for_driver(do), auto_start=False)

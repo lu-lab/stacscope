@@ -40,8 +40,18 @@ from saved_tasks import PREFIX, saved
 
 from stacscope.adapters.nidaqmx import NiSignalOutput, read_output_config
 from stacscope.adapters.nidaqmx.signal_output import TAIL_PAD
-from stacscope.core.actors import spawn
+from stacscope.core.actors import Accepted, Actor, Subscribe, ask, spawn
 from stacscope.core.ports import Channel, MonotonicClock, OutputConfig
+from stacscope.core.protocol import (
+    DeviceReady,
+    DeviceStopped,
+    Go,
+    SetWaveform,
+    SourceFinished,
+    StartDevice,
+    StopDevice,
+    Waveform,
+)
 from stacscope.core.timing import WaveformSource
 
 DEVICE = "Dev1-sim"
@@ -333,3 +343,66 @@ async def test_the_timing_source_releases_the_board_when_it_ends(make_output):
 
     after = await make_output()
     assert after.space_available() == BUFFER
+
+
+# --- HR7: one launch, many acquisitions (the plan's HL1) ------------------------
+
+LENGTHS = {Waveform.WARMUP: 10_000, Waveform.MAIN: 20_000, Waveform.COOLDOWN: 10_000}
+"""0.1 s, 0.2 s and 0.1 s: each longer than the pre-roll's quarter-buffer
+step, and the MAIN half the buffer, so every acquisition refills."""
+
+
+class Heard(Actor):
+    """What the source published, as it arrives."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.finished = asyncio.Event()
+
+    async def handle(self, msg) -> None:
+        if isinstance(msg, SourceFinished):
+            self.finished.set()
+
+
+async def test_hr7_three_acquisitions_in_a_row_through_the_waveform_source():
+    """HR7. One source, one adapter, acquisitions back to back, as the
+    instrument runs them: three that run to the end, then one stopped part-way
+    and one more after it. Before the fix the second died at WARMUP with
+    "nothing has been written: there is nothing to play", because the board
+    read no free space after the first. Each must now play every sample it
+    queued, and the source must never fault."""
+    output = adapter()
+    source = WaveformSource(output, INSTRUMENT)
+    ref = spawn(source)
+    heard = Heard()
+    ref.tell(Subscribe(spawn(heard)))
+    try:
+        await asyncio.wait_for(source.started.wait(), timeout=5.0)
+        for which, n in LENGTHS.items():
+            ao = np.zeros((len(INSTRUMENT.ao), n))
+            do = np.zeros((len(INSTRUMENT.do), n), dtype=bool)
+            do[0, ::1000] = True
+            assert await ask(ref, SetWaveform(which, ao, do), timeout=5.0) == Accepted()
+
+        async def acquire(name: str, cycles: int, *, stop_after: float | None = None) -> None:
+            heard.finished.clear()
+            assert await ask(ref, StartDevice(name, cycles), timeout=5.0) == DeviceReady()
+            ref.tell(Go())
+            if stop_after is not None:
+                await asyncio.sleep(stop_after)
+                assert await ask(ref, StopDevice(), timeout=10.0) == DeviceStopped()
+            await asyncio.wait_for(heard.finished.wait(), timeout=10.0)
+            assert source.exit_error is None, source.exit_error
+
+        expected = LENGTHS[Waveform.WARMUP] + 3 * LENGTHS[Waveform.MAIN] + LENGTHS[Waveform.COOLDOWN]
+        for i in range(3):
+            await acquire(f"hr7-{i}", 3)
+            assert output.samples_played() == expected, f"acquisition {i}"
+
+        await acquire("hr7-stopped", 1000, stop_after=0.5)
+        await acquire("hr7-after", 3)
+        assert output.samples_played() == expected
+    finally:
+        source.stop()
+        await asyncio.wait_for(source.stopped.wait(), timeout=5.0)
+    assert source.exit_error is None

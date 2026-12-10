@@ -5296,7 +5296,7 @@ SD1–SD16 are green, each red first or mutation-checked. SD1–SD8 are in
   - the line interval removed (SD13);
   - the example's HSIZE changed (SD16).
 
-**Judgment calls, for the user:**
+**Judgment calls** *(all confirmed by the user, 2026-12-10, the disk headroom skip included)*:
 1. *Beyond the list:* the simulated camera keeps no free-space headroom
    for a recording. Its file is empty, and `DcamCamera`'s 100 GiB headroom
    refused recording on this machine (58 GB free), as it would on most

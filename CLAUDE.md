@@ -35,7 +35,7 @@ guess; they answer precisely.
 - The simulated Flash (SD1–SD16, the plan's "The simulated Flash (S2)") is
   done: `kind = "simulated_dcam"` runs the real DCAM device over a
   simulated driver, and the examples set the Flash for the virtual sheet.
-  Its judgment calls await the user. Nothing is in progress. Open items, unordered: the session model (expected as a recording session config
+  Its judgment calls are confirmed. Nothing is in progress. Open items, unordered: the session model (expected as a recording session config
   interface), checking a waveform against the cameras' timing floors, ETL
   waveforms, the emergency halt (parked as Claude's undecided proposal in
   the plan's core review). Ask before starting one. **Every build starts

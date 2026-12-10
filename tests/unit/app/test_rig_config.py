@@ -269,9 +269,43 @@ def test_dp29_the_tracked_example_gives_each_camera_settings():
     example = Path(__file__).parents[3] / "config" / "rig.example.toml"
     flash, ueye = load_config(example).devices
 
-    assert ("SENSOR MODE", "AREA") in flash.options["settings"]
+    assert ("SENSOR MODE", "PROGRESSIVE") in flash.options["settings"]
     assert dict(ueye.options["settings"]).keys() >= {"pixel_clock", "exposure", "trigger_edge"}
     assert not {"exposure_ms", "pixel_clock", "trigger_edge", "aoi"} & ueye.options.keys()
+
+
+def test_sd15_the_examples_flash_is_set_for_the_virtual_sheet():
+    """The virtual sheet replaced the static sheet, which the optics no longer
+    support: the light-sheet readout, 1536 x 256 at the centre of the
+    sensor, a frame per rising edge, 50 us a line; and a ring of whole
+    volumes of 60 frames, with room for each frame of that size."""
+    from pathlib import Path
+
+    from stacscope.app import load_config
+
+    example = Path(__file__).parents[3] / "config" / "rig.example.toml"
+    flash, _ = load_config(example).devices
+
+    settings = dict(flash.options["settings"])
+    assert settings == {
+        "SENSOR MODE": "PROGRESSIVE",
+        "SUBARRAY HSIZE": 1536,
+        "SUBARRAY HPOS": 256,
+        "SUBARRAY VSIZE": 256,
+        "SUBARRAY VPOS": 896,
+        "SUBARRAY MODE": "ON",
+        "TRIGGER SOURCE": "EXTERNAL",
+        "TRIGGER ACTIVE": "EDGE",
+        "TRIGGER POLARITY": "POSITIVE",
+        "EXPOSURE TIME": 50e-6,
+    }
+    names = [name for name, _ in flash.options["settings"]]
+    assert names.index("SUBARRAY HSIZE") < names.index("SUBARRAY HPOS")
+    assert names.index("SUBARRAY VSIZE") < names.index("SUBARRAY VPOS")
+    assert names[-1] == "EXPOSURE TIME"
+    assert flash.options["n_slots"] == 300 == flash.options["max_slots"]
+    assert flash.options["n_slots"] % 60 == 0
+    assert flash.options["capacity_bytes"] >= 300 * 1536 * 256 * 2
 
 
 def test_g12_the_tracked_example_is_a_rig_config_that_loads():

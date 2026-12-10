@@ -98,13 +98,16 @@ recorder is not simulated.
 
 import ctypes
 import math
+import os
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from stacscope.adapters.dcam import _api
+from stacscope.adapters.dcam.camera import _MOST_FRAMES, IN_FLIGHT, DcamCamera
 
 ERR_NOTBUSY = _api._signed(0x80000107)
 ERR_INVALIDHANDLE = _api._signed(0x80000807)
@@ -223,7 +226,7 @@ class SimulatedDcam:
     """The library, one camera, and the controls a test drives it with.
 
     The camera's format is set here as its properties would set it: ``width``
-    and ``height`` of the image, ``pixel_type`` by its DCAM name, ``row_bytes``
+    and ``height`` of the image, which is also the sensor, ``pixel_type`` by its DCAM name, ``row_bytes``
     and ``top_offset`` for what the grabber adds, and ``frame_bytes`` for the
     whole of what it writes per frame. ``stamps`` says whether the camera can
     attach time and frame stamp buffers. ``in_flight`` is how many frames past
@@ -245,6 +248,7 @@ class SimulatedDcam:
         loss_report: str = "both",
         framestamp_start: int = 1000,
         history: bool = True,
+        open_delay: float = 0.0,
     ) -> None:
         pixel = PIXEL_BYTES[pixel_type]
         row_bytes = row_bytes or int(width * pixel)
@@ -268,6 +272,8 @@ class SimulatedDcam:
         self.in_flight = in_flight
         self.loss_report = loss_report
         self.history = history
+        self.open_delay = open_delay
+        """Seconds ``dcamdev_open`` takes, as a camera's driver does."""
         self.calls: list[str] = []
         """Every call made, by name, if ``history``."""
         self.misuse: list[str] = []
@@ -644,6 +650,7 @@ class SimulatedDcam:
             p = param.contents
             if not 0 <= p.index < self.cameras:
                 return ERR_INVALIDPARAM
+            time.sleep(self.open_delay)
             self._hdcam = self._next_handle
             self._next_handle += 1
             p.hdcam = self._hdcam
@@ -1141,6 +1148,78 @@ class SimulatedDcam:
             if remaining <= 0:
                 return _api.ERR_TIMEOUT
             self._lock.wait(remaining)
+
+
+class SimulatedDcamCamera(DcamCamera):
+    """The DCAM camera device over a simulated ORCA-Flash4.0 V3: a 2048 x
+    2048 sensor, 16 bits a pixel. Everything but the library is
+    ``DcamCamera``'s, and takes the same arguments.
+
+    ``bus`` is the simulated trigger wire, and ``trigger`` the label of the
+    line on it that triggers the camera; the rig supplies both. While an
+    acquisition runs with TRIGGER SOURCE set to EXTERNAL, each rising edge
+    on the line makes one frame, whatever TRIGGER ACTIVE and TRIGGER
+    POLARITY say. ``open_delay`` is how many seconds opening the camera
+    takes. ``library`` is the ``SimulatedDcam`` it runs over, kept without
+    history.
+
+    A recording's file is created empty, so, unlike on the camera, it takes
+    no room on the disk and no free space is kept for it: a file may hold
+    up to ``max_record_frames``, if given.
+    """
+
+    def __init__(
+        self,
+        buffer_name: str,
+        *,
+        n_slots: int,
+        capacity_bytes: int,
+        max_slots: int,
+        bus=None,
+        trigger: str = "camera_trigger",
+        settings: Iterable[tuple[str, float | str]] = (),
+        in_flight: int = IN_FLIGHT,
+        save_directory: str | os.PathLike | None = None,
+        max_record_frames: int | None = None,
+        open_delay: float = 0.0,
+    ) -> None:
+        self.library = SimulatedDcam(width=SENSOR[1], height=SENSOR[0], history=False, open_delay=open_delay)
+        super().__init__(
+            buffer_name,
+            n_slots=n_slots,
+            capacity_bytes=capacity_bytes,
+            max_slots=max_slots,
+            settings=settings,
+            in_flight=in_flight,
+            save_directory=save_directory,
+            max_record_frames=max_record_frames,
+            library=self.library,
+        )
+        self.bus = bus
+        self.trigger = trigger
+
+    async def setup(self) -> None:
+        await super().setup()
+        if self.bus is not None:
+            self.bus.subscribe(self.trigger, self._triggered)
+
+    async def teardown(self) -> None:
+        if self.bus is not None:
+            self.bus.unsubscribe(self.trigger, self._triggered)
+        await super().teardown()
+
+    def _frame_limit(self, directory) -> int:
+        # The real file takes its whole size when it opens, hence the
+        # camera's headroom; this one is empty, and the headroom (100 GiB)
+        # would refuse recording on most machines that run a simulation.
+        return self.max_record_frames or _MOST_FRAMES
+
+    def _triggered(self) -> None:
+        # Runs on the bus's delivery task, outside the mailbox, as a camera's
+        # trigger input does. The wire carries rising edges only, so EDGE
+        # and POSITIVE is the one combination it models faithfully.
+        if self.library.label("TRIGGER SOURCE") == "EXTERNAL":
+            self.library.pulse()
 
 
 def _as_int32(n: int) -> int:

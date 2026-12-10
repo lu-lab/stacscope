@@ -5125,7 +5125,7 @@ Step 5, the app
   - Still open for the user, from Step 3: CLAUDE.md's faulthandler gotcha
     and `Fail.CRASH`'s docstring disagree with what was seen here.
 
-## The simulated Flash ("S2") *(proposed 2026-12-10; list and decisions approved by the user, 2026-12-10)*
+## The simulated Flash ("S2") *(proposed, approved and built 2026-12-10)*
 
 Asked for by `lightsheet-tools`, whose replacement for the legacy virtual
 sheet can now be tested only in simulation. The real `DcamCamera` adapter
@@ -5272,6 +5272,99 @@ Step 5, the examples
 
 Then a bring-up note for the new users: where the real Flash may differ
 from the simulation.
+
+### Built *(2026-12-10)*
+
+SD1–SD16 are green, each red first or mutation-checked. SD1–SD8 are in
+`tests/adapters/dcam/test_simulated.py` (and the moved suite), SD9 in
+`tests/unit/app/test_simulated_dcam_config.py`, SD15 in
+`test_rig_config.py`, and SD10–SD14 and SD16 in
+`tests/integration/test_simulated_flash.py`.
+- `src/stacscope/adapters/dcam/simulated.py` holds `SimulatedDcam` (the
+  library, still the adapter's test double) and `SimulatedDcamCamera`.
+  `stacscope.adapters.dcam` exports both, and the rig kind is
+  `simulated_dcam`.
+- `config/rig.example.toml`'s Flash is the virtual sheet, and
+  `config/rig.simulated.example.toml` is new.
+- Mutation checks, each caught:
+  - the event trim (SD2);
+  - the edge check, the AREA half-readout and the PROGRESSIVE exposure
+    limits (SD4, SD8, SD5);
+  - the TRIGGER SOURCE gate (SD11);
+  - the rig's wait for in-process devices: without it `Rig.start`
+    returned in 0.018 s against a 1 s open (SD14);
+  - the line interval removed (SD13);
+  - the example's HSIZE changed (SD16).
+
+**Judgment calls, for the user:**
+1. *Beyond the list:* the simulated camera keeps no free-space headroom
+   for a recording. Its file is empty, and `DcamCamera`'s 100 GiB headroom
+   refused recording on this machine (58 GB free), as it would on most
+   machines that run a simulation. It overrides `_frame_limit`, so the
+   limit is `max_record_frames` if given, else DCAM's most.
+2. The library's TIMING MIN TRIGGER INTERVAL starts at the Flash's
+   surveyed 20 ms, which O12 pins, and follows the model from the first
+   change of mode, subarray or exposure. The model gives 19.98 ms for the
+   surveyed case.
+3. A change of sensor mode brings the stored exposure inside the new
+   mode's limits. What the Flash does is untried.
+4. O4 (`test_dcam_camera.py`) now compares the exposure within half a line
+   interval, since PROGRESSIVE rounds 30 ms to 30.003 ms.
+5. A subarray past the sensor's edge is refused with
+   `DCAMERR_OUTOFRANGE`. TRIGGER ACTIVE starts at EDGE and POLARITY at
+   NEGATIVE, so the example's POSITIVE does something.
+6. SD13 and SD16 run `serve`'s `Engine` in the test's process, not the
+   `stacscope serve` command. SD6 checks IDLE access in the table and
+   relies on the core's existing refusal while armed. SD7 is checked at
+   the capture, with frames attached.
+7. The simulated example queues a second of output (`buffer_samples =
+   100000`), as the real-clock tests learned to. It leaves out the uEye,
+   and comments out `save_directory`.
+
+### Bring-up: where the real Flash may differ from the simulation
+
+For the new users' checklist; each was modelled here, not measured.
+1. **The exposure in PROGRESSIVE.** The simulation rounds to the nearest
+   whole line interval, so 50 µs becomes 48.72 µs, with a floor of one
+   line. Check the Flash's rounding (nearest or up), its floor, and
+   whether its limits change with SENSOR MODE. Use the exposure the
+   SetProperty answer reports, not the one asked for: the laser exposure is
+   readout plus that.
+2. **INTERNAL LINE INTERVAL** is 9.74436 µs and read-only in the
+   simulation. The Flash may let it be written in PROGRESSIVE, and may
+   report another value at another readout speed. Read it; don't assume
+   it.
+3. **TIMING READOUT TIME and TIMING MIN TRIGGER INTERVAL** are a model:
+   rows × line interval, plus the exposure. The Flash's own figures will
+   differ, by its overheads at least. Check the 4 ms frame period against
+   `GetShortestTriggerPeriod` at the real settings. A trigger sooner than
+   the floor loses a frame on the camera, and never in the simulation.
+4. **The subarray.** The simulation starts with SUBARRAY MODE ON over the
+   whole sensor, and the Flash starts with it OFF (the example sets it ON).
+   A subarray past the edge is refused here, and the driver may refuse it
+   differently or clip it. PROGRESSIVE may constrain the subarray in ways
+   the simulation doesn't. After launch, read IMAGE WIDTH and IMAGE HEIGHT
+   back: they should be 1536 and 256.
+5. **Triggering.** The simulation makes a frame at each rising edge, at
+   once, whatever TRIGGER ACTIVE and POLARITY say. The Flash with EDGE and
+   POSITIVE starts exposing at the rising edge, and the frame arrives
+   after exposure and readout (about 2.5 ms later), so the last frame of a
+   run comes after the last edge. Whether the hardware suites ever ran the
+   Flash in PROGRESSIVE is unknown.
+6. **READOUT DIRECTION** in PROGRESSIVE isn't modelled, and the legacy
+   export doesn't show it. The galvo's sweep must run the same way as the
+   readout: check it in the image.
+7. **Frames in flight.** `IN_FLIGHT = 2` rests on a measurement of 1 in
+   AREA readouts. Measure it in PROGRESSIVE with `measure_in_flight`.
+8. **Recording.** The simulation writes an empty `.dcimg` and keeps no
+   headroom. On the rig the file reserves its whole size when it opens,
+   and the larger of 100 GiB or a tenth of the disk is kept free on `E:`.
+9. **Opening.** The Flash takes seconds to open, in its own process
+   (`placement = "process"`). The rig waits for it, so no fixed delay is
+   needed (SD14), but a setup longer than the process host's 15 s connect
+   timeout fails the launch.
+10. **Frame content** is a grey level that steps from frame to frame, and
+    says nothing about light or focus.
 
 ## Subsequent milestones
 

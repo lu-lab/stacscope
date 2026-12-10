@@ -7,6 +7,8 @@
 # the same one: each file's name ends with its device's name. The Flash's
 # stream needs E:; if E: cannot also take the uEye's, point the uEye at
 # another disk.
+#
+# rig.simulated.example.toml is the same rig with no hardware.
 
 [source]
 kind = "nidaqmx"
@@ -23,9 +25,9 @@ ready_timeout = 30.0              # an arm opens the DCIMG file, which reserves 
 stop_timeout = 60.0
 buffer_name = "stacscope_flash"
 camera = 0                        # DCAM index
-n_slots = 403                     # 13 volumes of 31 frames: the ring holds whole volumes
-capacity_bytes = 422576128        # 403 frames of 2048 x 256 x 16 bits
-max_slots = 403
+n_slots = 300                     # 5 volumes of 60 frames: the ring holds whole volumes
+capacity_bytes = 235929600        # 300 frames of 1536 x 256 x 16 bits
+max_slots = 300
 save_directory = "E:/data"
 # The virtual sheet, applied in order at launch: the light-sheet
 # (PROGRESSIVE) readout, 1536 x 256 at the centre of the sensor, and each

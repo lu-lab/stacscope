@@ -5161,7 +5161,11 @@ measurements match the last recorded run (2026-10-03).
 #### Findings
 
 **HL1. On the NI board, only the first acquisition of a launch works. The
-second loses the timing source.** Seen every time.
+second loses the timing source.** Seen every time. **Fixed 2026-12-10**
+(below), with one check still owed on the instrument: **what the galvo and
+ETL outputs do during the re-arm has not been measured, and must be before
+the system is used** (`notes/instrument-dev-box.md`, "Re-arming the board
+between acquisitions").
 - *Seen:* the source dies at WARMUP with `RuntimeError('nothing has been
   written: there is nothing to play')`.
 - *Cause:* once a pair of tasks has played and been stopped, drained or not,
@@ -5174,10 +5178,10 @@ second loses the timing source.** Seen every time.
   asks for space first, and that is what reads 0. The port contract checks
   the space after `configure`, never after a second `arm`. G13 runs one
   acquisition.
-- *Until it is fixed:* relaunch the source (`stacscope relaunch source`)
-  once it is lost, and **send every waveform again**: the new source has
-  none. Run so, the next acquisition was right (620 frames of 620).
-- *Remedy probed, not applied:* `TASK_UNRESERVE` then `TASK_COMMIT` on both
+- *Before the fix:* relaunching the source (`stacscope relaunch source`)
+  once it was lost, and **sending every waveform again** (the new source had
+  none), made the next acquisition right (620 frames of 620).
+- *Remedy as probed:* `TASK_UNRESERVE` then `TASK_COMMIT` on both
   tasks before each arm. The space then read 5000 for four runs in a row, on
   `Dev1` and `Dev1-sim`, and the calls took 1.3 ms. `TASK_COMMIT` alone does
   nothing. *For the user before it is used:* what the analog outputs do
@@ -5185,13 +5189,58 @@ second loses the timing source.** Seen every time.
   galvos. The alternative, counting free space in the adapter when nothing
   has been written since `arm`, never unreserves; but on `Dev1-sim` a write
   after a stop was refused, so it may work only on the real board.
-- *Draft acceptance tests, not approved:*
-  - The port contract: after a run and a stop, `arm` gives the whole buffer
-    again, whether or not the run was drained.
-  - The port contract: a second run plays what is written to it.
-  - The NI adapter over `Dev1-sim`: three acquisitions through
-    `WaveformSource`.
-  - On the hardware: G13 runs two acquisitions in one launch.
+- *Decision (user, 2026-12-10):* the unreserve and commit. The alternative
+  was rejected because `Dev1-sim` refused a write after a stop. Nobody can
+  now measure the outputs during the unreserve (the instrument is out of
+  reach), so the check falls to the instrument's new users, through a scope
+  and imaging data, before the system is used.
+- *Acceptance tests (approved by the user, 2026-12-10), all built:*
+  - HR1. The port contract: after a run and a stop, `arm` gives the whole
+    buffer again; stopped part-way, and drained.
+  - HR2. The port contract: after the re-arm, a second run counts from 0 and
+    plays what is written to it at the rate.
+  - HR3. The NI adapter over the fake: `arm` after a run unreserves both
+    tasks (digital first) and commits both (analog first); the space reads
+    the whole buffer again; and it does so on every arm after a run. The
+    fake now models HL1: a task that has played and been stopped reads no
+    space until unreserved and committed, and a commit alone does nothing.
+  - HR4. The NI adapter over the fake: an arm with nothing written since the
+    last commit touches neither task.
+  - HR5. The NI adapter over the fake: samples written but never played are
+    dropped by the next arm.
+  - HR6. The NI adapter over the fake: a refused unreserve or commit is
+    raised as the driver's error, and the next arm starts again.
+  - HR7. The NI adapter over `Dev1-sim`, through `WaveformSource`: three
+    acquisitions in a row, then one stopped part-way and one after it; each
+    plays every sample queued, with no fault (`test_dev1.py`).
+  - HR8. On the hardware: G13 runs two acquisitions in one launch, and both
+    files hold every frame.
+- *Built (2026-12-10, by Claude).* `NiSignalOutput.arm` unreserves and
+  commits both tasks when anything has been written since the last commit
+  (`_buffer_used`, set before a write reaches the driver). HR3, HR5 and HR6
+  went red on the old adapter, as did the existing
+  `test_a_gap_reported_in_one_acquisition_does_not_silence_the_next` once
+  the fake modelled HL1: it had passed only because the old fake never ran
+  out of space. HR1, HR2 and HR4 passed at once. Mutations caught: arm
+  always recommitting (HR4), the flag cleared before the recommit (HR6),
+  the unreserve dropped (HR3, HR5, HR6), and the simulated adapter's arm
+  resetting nothing (HR1 stopped, HR2).
+  - **Not run:** HR7 and the contract on `Dev1-sim`, since the build machine
+    has no NI-DAQmx; HR7's body passed with the simulated adapter on a real
+    clock (4.2 s). HR8 and the hardware contract are for the instrument's
+    users.
+  - *Claude's judgment calls, for the user:*
+    1. **Only when something was written.** The first acquisition of a
+       launch, and an arm after one stopped before writing, never unreserve,
+       which keeps the unmeasured transient to the acquisitions that need
+       it. Unreserving on every arm would be simpler by one flag.
+    2. **The order:** digital unreserved first (the slave released before its
+       clock's owner), then commits in `configure`'s order. The probe did not
+       record its order.
+    3. **The fake's refusal code** is `RESOURCE_ALREADY_RESERVED`, chosen as
+       plausible, not observed.
+    4. **The 9022ad1 notes were cherry-picked** onto this branch (the user's
+       go-ahead, 2026-12-10), so HL2–HL8 come with it.
 
 **HL2. The uEye gets no triggers from `Dev1/port0/line2`.** It looks like the
 wiring, which only the user can check; not a regression.
@@ -5240,7 +5289,7 @@ at the start of this session.
 
 #### Claude's judgment calls
 
-1. **HL1 was not fixed**, though the remedy was probed. The tests could be
+1. **HL1 was not fixed** (it was on 2026-12-10, above), though the remedy was probed. The tests could be
    finished without it, it changes how the board is driven, and a build
    starts with an approved list.
 2. **The whole NI and camera hardware suites were run**, not only G13,

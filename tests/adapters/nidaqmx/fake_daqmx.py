@@ -170,6 +170,14 @@ class FakeTask:
         self.dry: DaqError | None = None
         """The driver's report that this task stopped generating because it
         ran out of samples. See ``FakeDaq.ran_dry``."""
+        self.spent = False
+        """Whether the task has played and been stopped since it was last
+        unreserved and committed again. While it is, its free space reads 0,
+        as both tasks' did on Dev1 and Dev1-sim after a stop, drained or not
+        (the plan's HL1)."""
+        self.unreserved = False
+        self.refuse: TaskMode | None = None
+        """Set to a ``TaskMode`` to make ``control`` refuse that one."""
 
     def write(self, data, auto_start=None, timeout=10.0):
         if self.fail is not None:
@@ -214,8 +222,17 @@ class FakeTask:
             )
 
     def control(self, mode: TaskMode) -> None:
-        self.committed = mode is TaskMode.TASK_COMMIT
-        self._daq.log.append(("control", self.name))
+        if mode is self.refuse:
+            raise DaqError(f"the driver refused {mode.name}", DAQmxErrors.RESOURCE_ALREADY_RESERVED)
+        self._daq.log.append((mode.name.removeprefix("TASK_").lower(), self.name))
+        if mode is TaskMode.TASK_UNRESERVE:
+            self.committed, self.unreserved = False, True
+        elif mode is TaskMode.TASK_COMMIT:
+            # Committing a task that is already committed changes nothing, as
+            # on the board: only an unreserve first gives its buffer back.
+            if self.unreserved:
+                self.spent = self.unreserved = False
+            self.committed = True
 
     def start(self) -> None:
         self.started = True
@@ -224,6 +241,7 @@ class FakeTask:
     def stop(self) -> None:
         if self.fail is not None:
             raise self.fail  # the driver refused; this task's state is anyone's guess
+        self.spent = self.spent or self.started
         self.started = False
         self._daq.log.append(("stop", self.name))
         if self.dry is not None:
@@ -288,6 +306,8 @@ class _OutStream(_Recorded):
     def space_avail(self) -> int:
         if self._task.fail is not None:
             raise self._task.fail
+        if self._task.spent:
+            return 0
         daq = self._task._daq
         if daq.do_space is not None and self._task.do_channels:
             return daq.do_space

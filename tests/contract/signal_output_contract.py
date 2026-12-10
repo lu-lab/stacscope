@@ -38,6 +38,8 @@ __all__ = [
     "test_close_is_safe_mid_stream_and_after_stop",
     "test_close_may_be_repeated",
     "test_drain_makes_running_dry_the_expected_end",
+    "test_hr1_arming_again_after_a_run_gives_the_whole_buffer_back",
+    "test_hr2_a_second_run_plays_what_is_written_to_it",
     "test_output_consumes_samples_at_the_configured_rate",
     "test_running_dry_mid_stream_surfaces_as_underflow_on_the_next_call",
     "test_samples_played_counts_what_has_played_and_never_what_has_not",
@@ -223,6 +225,51 @@ async def test_drain_makes_running_dry_the_expected_end(rig):
     assert draining.done()
     await draining
     await output.stop()
+
+
+async def _run_once(rig: Rig, output: SignalOutput, ending: str) -> None:
+    """A short run, ended the way an acquisition ends: stopped part-way, or
+    drained and then stopped."""
+    await output.write(*rig.block(rig.depth // 4))
+    await output.go()
+    if ending == "drained":
+        draining = asyncio.create_task(output.drain())
+        await rig.elapse(rig.length / 2)  # well past the last sample at 1/4
+        await draining
+    else:
+        await rig.elapse(rig.length / 8)
+    await output.stop()
+
+
+@pytest.mark.parametrize("ending", ["stopped", "drained"])
+async def test_hr1_arming_again_after_a_run_gives_the_whole_buffer_back(rig, ending):
+    """HR1, the plan's HL1. One output serves every acquisition of a launch,
+    so ``arm`` must give the next one what ``configure`` gave the first,
+    however the last one ended. On the NI board it once gave nothing, and the
+    second acquisition lost the timing source."""
+    output = await _configured(rig)
+    await _run_once(rig, output, ending)
+
+    await output.arm()
+
+    assert output.space_available() == rig.depth
+
+
+async def test_hr2_a_second_run_plays_what_is_written_to_it(rig):
+    """HR2. After arming again, the new run counts from 0 and plays at the
+    configured rate: nothing of the last run is left to play or to count."""
+    output = await _configured(rig)
+    await _run_once(rig, output, "stopped")
+    await output.arm()
+    assert output.samples_played() == 0
+
+    await output.write(*rig.block(rig.depth))
+    await output.go()
+    await rig.elapse(rig.length / 4)
+
+    rig.near(output.space_available(), rig.depth / 4)
+    played = output.samples_played()
+    assert abs(played - rig.depth / 4) <= rig.slack, played
 
 
 async def test_stop_is_safe_whatever_the_state(rig):

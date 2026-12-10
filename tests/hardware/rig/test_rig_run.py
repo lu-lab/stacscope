@@ -25,6 +25,9 @@ as the instrument's does.
       uEye's one page a cycle, and nothing may report a fault. The Flash's
       n_slots must be a multiple of 31, so the ring holds whole volumes.
       Five seconds; STACSCOPE_SOAK_SECONDS runs longer.
+      HR8: the acquisition runs twice in one launch, to two files each, and
+      both must hold every frame. The second is the one HL1 broke: the DAQ
+      read no free space after the first.
 
 The recordings are deleted afterwards; set STACSCOPE_KEEP_RECORDINGS=1 to
 keep them. Set STACSCOPE_MONITOR=1 to open a buffer monitor on each camera's
@@ -100,6 +103,9 @@ AO_CHANNELS = 5
 """The board's five outputs, held at 0 V: the analog task clocks the digital
 lines, as on the instrument. Fewer would also raise the board's floor on the
 buffer depth above the instrument's 5000 samples."""
+
+RUNS = ("g13", "g13_again")
+"""The acquisitions run in one launch, by root filename (HR8)."""
 
 LINES = {"dcam": "STACSCOPE_CAMERA_TRIGGER", "ueye": "STACSCOPE_UEYE_TRIGGER"}
 """Where each camera's trigger line comes from, by device kind."""
@@ -249,40 +255,49 @@ async def test_g13_both_cameras_record_a_cycle_the_coordinator_runs(config_path,
                 answer = await ask(await rig.device(device.name), SetSaveDirectory(str(folders[device.name])), timeout=10.0)
                 assert isinstance(answer, SaveDirectory), f"{device.name}: {answer!r}"
 
-            starting = time.monotonic()
-            answer = await ask(rig.ref, StartAcquisition(cycles, "g13"), timeout=120.0)
-            assert isinstance(answer, AcquisitionStarted), answer
-            started = time.monotonic() - starting
-            deadline = time.monotonic() + cycles / CYCLES_PER_SECOND + 180.0
-            while (state := (await rig.status()).state) is not CoordinatorState.IDLE:
-                assert time.monotonic() < deadline, f"still {state}: {listener.faults()}"
-                await asyncio.sleep(0.05)
-            ran = time.monotonic() - starting
+            timings = {}
+            for run in RUNS:
+                starting = time.monotonic()
+                answer = await ask(rig.ref, StartAcquisition(cycles, run), timeout=120.0)
+                assert isinstance(answer, AcquisitionStarted), f"{run}: {answer!r}"
+                started = time.monotonic() - starting
+                deadline = time.monotonic() + cycles / CYCLES_PER_SECOND + 180.0
+                while (state := (await rig.status()).state) is not CoordinatorState.IDLE:
+                    assert time.monotonic() < deadline, f"{run}: still {state}: {listener.faults()}"
+                    await asyncio.sleep(0.05)
+                timings[run] = (started, time.monotonic() - starting)
             faults = listener.faults()
         finally:
             closing = time.monotonic()
             await rig.close()
             closed = time.monotonic() - closing
 
-        flash_frames = dcimg_frames(folders[flash.name] / f"g13_{flash.name}.dcimg")
-        ueye_pages = tiff_pages(folders[ueye.name] / f"g13_{ueye.name}.tif")
+        counts = {
+            run: (
+                dcimg_frames(folders[flash.name] / f"{run}_{flash.name}.dcimg"),
+                tiff_pages(folders[ueye.name] / f"{run}_{ueye.name}.tif"),
+            )
+            for run in RUNS
+        }
         report(
             f"launched in {launched:.1f} s; shortest trigger periods: flash {floors[flash.name] * 1e3:.4f} ms "
             f"(played every {period / RATE * 1e3:.2f} ms, {FLASH_FRAMES} take "
             f"{FLASH_FRAMES * period / RATE * 1e3:.2f} ms of {CYCLE / RATE * 1e3:.0f}), "
             f"ueye {floors[ueye.name] * 1e3:.3f} ms"
         )
-        report(
-            f"{cycles} cycles: started in {started:.2f} s, idle again after {ran:.2f} s, closed in {closed:.2f} s; "
-            f"flash {flash_frames} frames (expected {FLASH_FRAMES * cycles}), "
-            f"ueye {ueye_pages} pages (expected {cycles}); faults {faults}"
-        )
+        for run in RUNS:
+            (started, ran), (flash_frames, ueye_pages) = timings[run], counts[run]
+            report(
+                f"{run}, {cycles} cycles: started in {started:.2f} s, idle again after {ran:.2f} s; "
+                f"flash {flash_frames} frames (expected {FLASH_FRAMES * cycles}), "
+                f"ueye {ueye_pages} pages (expected {cycles})"
+            )
+        report(f"closed in {closed:.2f} s; faults {faults}")
         if KEEP:
             report(f"kept: {', '.join(sorted(str(f) for f in set(folders.values())))}")
 
     assert faults == []
-    assert flash_frames == FLASH_FRAMES * cycles
-    assert ueye_pages == cycles
+    assert counts == {run: (FLASH_FRAMES * cycles, cycles) for run in RUNS}
 
 
 def dcimg_frames(path) -> int:

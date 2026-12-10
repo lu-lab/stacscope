@@ -16,12 +16,12 @@ import uuid
 
 import numpy as np
 import pytest
-from fake_dcam import (
+from stacscope.adapters.dcam.simulated import (
     ERR_ACCESSDENY,
     ERR_NOTBUSY,
     FRAME_PERIOD_US,
     TIMESTAMP_START_US,
-    FakeDcam,
+    SimulatedDcam,
     error_text,
 )
 
@@ -38,7 +38,7 @@ N_SLOTS = 4
 
 @pytest.fixture
 def fake():
-    fake = FakeDcam()
+    fake = SimulatedDcam()
     yield fake
     assert fake.misuse == []
 
@@ -105,7 +105,7 @@ def test_q2_the_frame_format_comes_from_the_buffer_properties(open_capture):
     wrong ones would lay out a buffer the driver then overruns. The fake
     numbers its properties unlike dcamprop.h, so only a lookup by name
     finds them."""
-    fake = FakeDcam(width=40, height=24, row_bytes=96, top_offset=64, frame_bytes=64 + 24 * 96 + 32)
+    fake = SimulatedDcam(width=40, height=24, row_bytes=96, top_offset=64, frame_bytes=64 + 24 * 96 + 32)
     capture = open_capture(fake, in_flight=2, slot_alignment=512)
 
     fmt = capture.frame_format()
@@ -126,7 +126,7 @@ def test_q2_slots_are_packed_at_dcams_own_frame_size_by_default(open_capture, se
     one slot follows another at exactly that size (user, 2026-09-25). The
     frame size here is a multiple of neither a page nor a cache line, so
     any alignment added on top would show in the stride."""
-    fake = FakeDcam(width=40, height=24, row_bytes=96, top_offset=64, frame_bytes=64 + 24 * 96 + 32)
+    fake = SimulatedDcam(width=40, height=24, row_bytes=96, top_offset=64, frame_bytes=64 + 24 * 96 + 32)
     capture = open_capture(fake)
 
     fmt = capture.frame_format()
@@ -137,7 +137,7 @@ def test_q2_slots_are_packed_at_dcams_own_frame_size_by_default(open_capture, se
 
 
 def test_q2_eight_bit_pixels_are_described_as_bytes(open_capture):
-    fmt = open_capture(FakeDcam(pixel_type="MONO8")).frame_format()
+    fmt = open_capture(SimulatedDcam(pixel_type="MONO8")).frame_format()
 
     assert np.dtype(fmt.dtype) == np.dtype("u1")
     assert fmt.strides == (40, 1)
@@ -149,7 +149,7 @@ def test_q2_a_pixel_type_that_cannot_be_described_is_refused(open_capture, pixel
     the low or high bits of its 16 is not documented. Laid out as if it were
     MONO16, every consumer would read wrong values without a word; refused,
     the arm fails and says why."""
-    capture = open_capture(FakeDcam(pixel_type=pixel_type))
+    capture = open_capture(SimulatedDcam(pixel_type=pixel_type))
 
     with pytest.raises(ValueError, match=pixel_type):
         capture.frame_format()
@@ -159,7 +159,7 @@ def test_q2_a_setting_change_shows_in_the_next_format(open_capture):
     """ROI changes between acquisitions; the role asks for the format on
     every arm, so the format must be read from the camera each time, not
     remembered from open."""
-    fake = FakeDcam(width=40, height=24)
+    fake = SimulatedDcam(width=40, height=24)
     capture = open_capture(fake)
     capture.frame_format()
 
@@ -369,7 +369,7 @@ async def test_q4_a_failed_open_closes_what_it_opened(fake):
 def test_q4_no_camera_found_is_an_error_and_leaves_dcam_uninitialized():
     """DCAM's init fails when it finds no camera. Whether it has initialized
     anything then is not documented, so the adapter uninitializes anyway."""
-    fake = FakeDcam(cameras=0)
+    fake = SimulatedDcam(cameras=0)
 
     with pytest.raises(DcamError) as caught:
         DcamFrameCapture(library=fake, in_flight=1)
@@ -380,7 +380,7 @@ def test_q4_no_camera_found_is_an_error_and_leaves_dcam_uninitialized():
 
 
 def test_q4_a_camera_index_past_those_found_is_refused():
-    fake = FakeDcam(cameras=1)
+    fake = SimulatedDcam(cameras=1)
 
     with pytest.raises(ValueError, match="1 camera"):
         DcamFrameCapture(1, library=fake, in_flight=1)
@@ -470,7 +470,7 @@ async def test_q7_a_gap_in_the_frame_stamps_is_lost_frames(open_capture, segment
     """Frames the camera exposed and the grabber never delivered show only as
     a jump in the frame stamps, if DCAM says nothing else. Missed, a stack
     comes out with planes missing and nobody told."""
-    fake = FakeDcam(loss_report="gap")
+    fake = SimulatedDcam(loss_report="gap")
     capture = open_capture(fake)
     await capturing(capture, segments)
     fake.pulse(2)
@@ -488,7 +488,7 @@ async def test_q7_dcams_lost_frame_error_is_lost_frames(open_capture, segments):
     """DCAM may instead return DCAMERR_LOSTFRAME from a wait, once, with no
     count. It is still fatal, raised on every wait from then on, and says
     the count is unknown rather than inventing one."""
-    fake = FakeDcam(loss_report="error")
+    fake = SimulatedDcam(loss_report="error")
     capture = open_capture(fake)
     await capturing(capture, segments)
     fake.pulse(2)
@@ -510,7 +510,7 @@ async def test_q7_a_gap_is_found_even_when_the_frames_around_it_were_overwritten
 ):
     """A caller that fell a ring behind cannot see the frames on either side
     of the gap, only that the frame stamps and the count disagree."""
-    fake = FakeDcam(loss_report="gap")
+    fake = SimulatedDcam(loss_report="gap")
     capture = open_capture(fake)
     await capturing(capture, segments)
     fake.pulse(1)
@@ -528,7 +528,7 @@ async def test_q7_a_gap_is_found_even_when_the_frames_around_it_were_overwritten
 
 
 async def test_q7_the_next_capture_starts_clean(open_capture, segments):
-    fake = FakeDcam(loss_report="both")
+    fake = SimulatedDcam(loss_report="both")
     capture = open_capture(fake)
     await capturing(capture, segments)
     fake.pulse(1)
@@ -550,7 +550,7 @@ async def test_q7_the_next_capture_starts_clean(open_capture, segments):
 async def test_q7_frame_stamps_that_wrap_are_not_a_gap(open_capture, segments, start):
     """DCAM's frame stamp is an int32. Crossing its sign, or wrapping, is
     counting on, not losing frames."""
-    fake = FakeDcam(framestamp_start=start)
+    fake = SimulatedDcam(framestamp_start=start)
     capture = open_capture(fake)
     await capturing(capture, segments)
     fake.pulse(3)
@@ -563,7 +563,7 @@ async def test_q7_frame_stamps_that_wrap_are_not_a_gap(open_capture, segments, s
 async def test_q7_a_gap_across_the_wrap_is_still_found(open_capture, segments, start):
     """Stamps 2**31 - 1 then -2**31 + 1 are two apart, as are -1 then 1: a
     gap there is still a gap, not a step backwards."""
-    fake = FakeDcam(framestamp_start=start, loss_report="gap")
+    fake = SimulatedDcam(framestamp_start=start, loss_report="gap")
     capture = open_capture(fake)
     await capturing(capture, segments)
     fake.pulse(2)
@@ -608,7 +608,7 @@ async def test_q8_a_camera_without_stamp_buffers_declares_none(open_capture, seg
     """The capability check decides. A camera that cannot attach stamp
     buffers gets none attached, and declares no stamps, rather than
     publishing zeros as if they were frame numbers."""
-    fake = FakeDcam(stamps=False)
+    fake = SimulatedDcam(stamps=False)
     capture = open_capture(fake)
 
     assert capture.metadata().fields == MetaField(0)

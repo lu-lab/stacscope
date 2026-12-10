@@ -1,73 +1,113 @@
-"""A stand-in for dcamapi.dll: the raw DCAM-API function table, in Python, with
-one simulated camera behind it. Where a camera's behaviour shows through the
-API, the simulated one is built to match the ORCA-Flash4.0 V3 on the dev box
-(C13440-20C); the adapter itself assumes no model.
+"""A simulated Hamamatsu camera: the DCAM camera device with no camera attached.
 
-What this can and cannot prove, stated plainly because it is easy to forget:
-it pins *our* call sequence, and our use of the structs, against DCAM-API as
-its reference documents it. It cannot prove the argument types or the struct
-layouts -- it uses the adapter's own structs -- which is the conformance
-test's job against the installed headers, and it cannot prove what the camera
-does, which only 5d can. Where the documentation is silent, the fake takes
-the reading that is harder on the adapter, and says so beside the code:
+The real DCAM device runs here over a simulated DCAM-API library instead of
+dcamapi.dll, so whatever drives it (a client, an app) uses the same device,
+the same property names and labels, and meets the same refusals as on the
+rig. The simulated camera is built to behave like an ORCA-Flash4.0 V3. It
+runs on any operating system, with no DCAM-API installed.
 
-- ``dcamwait_start`` sees only events that happen while it waits, and
-  ``dcamwait_abort`` with nobody waiting does nothing (documented). The
-  Flash latches FRAMEREADY, so a frame that lands between waits ends the
-  next one at once (M4); the adapter must not depend on it.
-- Frame stamps run on across captures from an arbitrary number, rather than
-  restarting at 0. The Flash restarts them at 0 for every capture (M3); a
-  camera need not.
-- A lost frame is reported by a gap in the frame stamps, by
-  ``DCAMERR_LOSTFRAME`` from the next wait, or both (``loss_report``).
-- Property IDs are numbered unlike dcamprop.h, and pixel types, sensor
-  modes and trigger sources unlike the headers, so an adapter that
-  hard-coded any of them fails here.
-- ``dcamprop_queryvalue`` ends a walk through a property's values with
-  ``DCAMERR_OUTOFRANGE``, as the Flash does (the reference says
-  ``DCAMERR_OUTOFVALUE``, which no header defines).
-- ``dcamcap_firetrigger`` with no capture running is refused with
-  ``DCAMERR_NOTBUSY``, as the Flash refuses it (S6). While capturing it
-  succeeds whatever the trigger source, and fires only in SOFTWARE
-  (documented: "only effective" then; untried on the Flash).
-- A change to a setting that shapes the frame (``SENSOR MODE``, ``SUBARRAY
-  VSIZE``) is refused while frame memory is attached: with
-  ``DCAMERR_BUSY`` while capturing, as the Flash refuses one (V3), and
-  otherwise with ``DCAMERR_ACCESSDENY``, which the header describes as
-  "cannot access during this DCAM STATUS" (untried on the Flash).
-  ``refused_while_attached`` can be emptied to make a driver that lets one
-  through.
-- ``dcamprop_getattr`` gives a mode its values' range and a number its
-  limits and step, as a camera does, and says which properties are
-  writable while capturing. Only EXPOSURE TIME is, until a test adds one to
-  ``writable_while_capturing``.
-- The DCIMG recorder (``dcamrec_*``) keeps what it records in
-  ``recordings`` rather than writing DCIMG; it only creates the file.
-  ``dcamcap_record`` binds a file to the next capture only (documented: "a
-  one time function"), and needs frame memory attached and no capture
-  running (documented: "during READY state"). Recording stops by itself at
-  the file's frame limit (documented). After a stop the recorder may go on
-  writing for a while (``recorder_lag``), reporting fewer frames until it
-  is done: undocumented, and harder on the adapter than a recorder that is
-  done at once. Closing a file while a capture records into it, or
-  uninitializing with one open, is misuse: the reference says data "may be
-  lost" when a file is not closed.
+In a rig config, it is a device of kind "simulated_dcam", triggered by the
+simulated source's pulses on the line its trigger names, and it runs in the
+engine's own process:
 
-Every call is logged in ``calls``, and any use the reference forbids -- a
-call after ``dcamapi_uninit``, closing a wait handle while a wait is running
-on it, a null frame address -- is recorded in ``misuse``, which every test
-expects to be empty.
+    [devices.flash]
+    kind = "simulated_dcam"
+    trigger = "HamamatsuCamTrigger"
+    ready_timeout = 30.0
+    buffer_name = "stacscope_flash"
+    n_slots = 300
+    capacity_bytes = 235929600
+    max_slots = 300
+    settings = [["SENSOR MODE", "PROGRESSIVE"], ["TRIGGER SOURCE", "EXTERNAL"]]
+
+With TRIGGER SOURCE set to EXTERNAL, each rising edge on the trigger line
+while an acquisition runs makes one frame, whatever TRIGGER ACTIVE and
+TRIGGER POLARITY say; the simulation sees rising edges only. INTERNAL (free
+running) makes no frames. Each frame is one grey level, which steps from
+frame to frame.
+
+The sensor is 2048 x 2048, 16 bits a pixel. In PROGRESSIVE the exposure time
+is a whole number of line intervals, so a value between is rounded: 50 us is
+applied as 5 lines, 48.72 us. INTERNAL LINE INTERVAL, TIMING READOUT TIME
+and TIMING MIN TRIGGER INTERVAL follow the sensor mode, subarray and
+exposure, by a simple model of the camera rather than its own figures. A
+subarray that would pass the sensor's edge is refused, so set a size before
+its position.
+
+An acquisition with a file name creates its .dcimg file, empty: the driver's
+recorder is not simulated.
 """
 # For end use and not for commercial purposes.
+#
+# The library is also the DCAM adapter's test double (tests/adapters/dcam).
+# What it can and cannot prove, stated plainly because it is easy to forget:
+# it pins *our* call sequence, and our use of the structs, against DCAM-API as
+# its reference documents it. It cannot prove the argument types or the
+# struct layouts -- it uses the adapter's own structs -- which is the
+# conformance test's job against the installed headers, and it cannot prove
+# what the camera does, which only the hardware suites can. Where the
+# documentation is silent, it takes the reading that is harder on the
+# adapter, and says so beside the code:
+#
+# - ``dcamwait_start`` sees only events that happen while it waits, and
+#   ``dcamwait_abort`` with nobody waiting does nothing (documented). The
+#   Flash latches FRAMEREADY, so a frame that lands between waits ends the
+#   next one at once (M4); the adapter must not depend on it.
+# - Frame stamps run on across captures from an arbitrary number, rather than
+#   restarting at 0. The Flash restarts them at 0 for every capture (M3); a
+#   camera need not.
+# - A lost frame is reported by a gap in the frame stamps, by
+#   ``DCAMERR_LOSTFRAME`` from the next wait, or both (``loss_report``).
+# - Property IDs are numbered unlike dcamprop.h, and pixel types, sensor
+#   modes and trigger sources unlike the headers, so an adapter that
+#   hard-coded any of them fails here.
+# - ``dcamprop_queryvalue`` ends a walk through a property's values with
+#   ``DCAMERR_OUTOFRANGE``, as the Flash does (the reference says
+#   ``DCAMERR_OUTOFVALUE``, which no header defines).
+# - ``dcamcap_firetrigger`` with no capture running is refused with
+#   ``DCAMERR_NOTBUSY``, as the Flash refuses it (S6). While capturing it
+#   succeeds whatever the trigger source, and fires only in SOFTWARE
+#   (documented: "only effective" then; untried on the Flash).
+# - A change to a setting that shapes the frame (``SENSOR MODE``, ``SUBARRAY
+#   VSIZE``) is refused while frame memory is attached: with
+#   ``DCAMERR_BUSY`` while capturing, as the Flash refuses one (V3), and
+#   otherwise with ``DCAMERR_ACCESSDENY``, which the header describes as
+#   "cannot access during this DCAM STATUS" (untried on the Flash).
+#   ``refused_while_attached`` can be emptied to make a driver that lets one
+#   through.
+# - ``dcamprop_getattr`` gives a mode its values' range and a number its
+#   limits and step, as a camera does, and says which properties are
+#   writable while capturing. Only EXPOSURE TIME is, until a test adds one to
+#   ``writable_while_capturing``.
+# - The DCIMG recorder (``dcamrec_*``) keeps what it records in
+#   ``recordings`` rather than writing DCIMG; it only creates the file.
+#   ``dcamcap_record`` binds a file to the next capture only (documented: "a
+#   one time function"), and needs frame memory attached and no capture
+#   running (documented: "during READY state"). Recording stops by itself at
+#   the file's frame limit (documented). After a stop the recorder may go on
+#   writing for a while (``recorder_lag``), reporting fewer frames until it
+#   is done: undocumented, and harder on the adapter than a recorder that is
+#   done at once. Closing a file while a capture records into it, or
+#   uninitializing with one open, is misuse: the reference says data "may be
+#   lost" when a file is not closed.
+#
+# Every call is logged in ``calls``, and any use the reference forbids -- a
+# call after ``dcamapi_uninit``, closing a wait handle while a wait is running
+# on it, a null frame address -- is recorded in ``misuse``, which every test
+# expects to be empty.
 
 import ctypes
+import math
+import os
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from stacscope.adapters.dcam import _api
+from stacscope.adapters.dcam.camera import _MOST_FRAMES, IN_FLIGHT, DcamCamera
 
 ERR_NOTBUSY = _api._signed(0x80000107)
 ERR_INVALIDHANDLE = _api._signed(0x80000807)
@@ -116,10 +156,32 @@ RECORD_PER_FRAME_EXTRA = 64
 file and a session cost these many bytes, and a frame its BUFFER FRAMEBYTES
 plus 64."""
 
+EVENT_HISTORY = 1024
+"""The most capture events (frames ready, stops, aborts) the library holds
+at once; a wait sees only those that happen while it waits."""
+
+SENSOR = (2048, 2048)
+"""The simulated Flash's sensor, rows by columns."""
+
 MIN_TRIGGER_INTERVAL = 0.02
 """Seconds: TIMING MIN TRIGGER INTERVAL, until a test sets it."""
 
-WRITABLE = {"SENSOR MODE", "TRIGGER SOURCE", "EXPOSURE TIME", "SUBARRAY VSIZE"}
+LINE_INTERVAL = 9.74436e-6
+"""Seconds: INTERNAL LINE INTERVAL, the time to read one row."""
+# The ORCA-Flash4.0 V3's line interval at its standard readout speed: 1024
+# rows read two at a time in AREA give its 100 frames a second at full frame.
+
+SUBARRAY = ("SUBARRAY HPOS", "SUBARRAY HSIZE", "SUBARRAY VPOS", "SUBARRAY VSIZE")
+
+WRITABLE = {
+    "SENSOR MODE",
+    "TRIGGER SOURCE",
+    "TRIGGER ACTIVE",
+    "TRIGGER POLARITY",
+    "EXPOSURE TIME",
+    "SUBARRAY MODE",
+    *SUBARRAY,
+}
 
 EXPOSURE_RANGE = (1e-3, 10.0)
 SUBARRAY_STEP = 4
@@ -127,14 +189,17 @@ SENSOR_TEMPERATURE = -10.0
 
 
 @dataclass
-class FakeRecording:
+class SimulatedRecording:
     """One file opened with ``dcamrec_openW``, and what was recorded to it."""
 
     path: str
     """The file's full path, as DCAM makes it from ``path`` and ``ext``."""
     max_frames: int
+    count: int = 0
+    """How many frames it holds."""
     frames: list[bytes] = field(default_factory=list)
-    """Every frame recorded, as the bytes the grabber wrote for it."""
+    """Every frame recorded, as the bytes the grabber wrote for it, if the
+    library keeps its history."""
     framestamps: list[int] = field(default_factory=list)
     missing: int = 0
     recording: bool = False
@@ -157,11 +222,11 @@ class _Property:
     readable: bool = True
 
 
-class FakeDcam:
+class SimulatedDcam:
     """The library, one camera, and the controls a test drives it with.
 
     The camera's format is set here as its properties would set it: ``width``
-    and ``height`` of the image, ``pixel_type`` by its DCAM name, ``row_bytes``
+    and ``height`` of the image, which is also the sensor, ``pixel_type`` by its DCAM name, ``row_bytes``
     and ``top_offset`` for what the grabber adds, and ``frame_bytes`` for the
     whole of what it writes per frame. ``stamps`` says whether the camera can
     attach time and frame stamp buffers. ``in_flight`` is how many frames past
@@ -182,14 +247,21 @@ class FakeDcam:
         in_flight: int = 0,
         loss_report: str = "both",
         framestamp_start: int = 1000,
+        history: bool = True,
+        open_delay: float = 0.0,
     ) -> None:
         pixel = PIXEL_BYTES[pixel_type]
         row_bytes = row_bytes or int(width * pixel)
         frame_bytes = frame_bytes or top_offset + height * row_bytes
         self.pixel_type = pixel_type
+        self.sensor = (height, width)
+        """The sensor, rows by columns: the image when SUBARRAY MODE is OFF,
+        and the bounds of the subarray."""
         self._padding = frame_bytes - (top_offset + height * row_bytes)
         """Bytes the grabber adds after the last row, kept by ``reshape``."""
-        self.refused_while_attached = {"SENSOR MODE", "SUBARRAY VSIZE"}
+        self._row_padding = row_bytes - int(width * pixel)
+        """Bytes the grabber adds after each row, kept likewise."""
+        self.refused_while_attached = {"SENSOR MODE", "SUBARRAY MODE", *SUBARRAY}
         """Settings ``dcamprop_setgetvalue`` refuses while frames are attached."""
         self.writable_while_capturing = {"EXPOSURE TIME"}
         """Settings ``dcamprop_getattr`` says may be written while capturing."""
@@ -199,7 +271,11 @@ class FakeDcam:
         self.stamps = stamps
         self.in_flight = in_flight
         self.loss_report = loss_report
+        self.history = history
+        self.open_delay = open_delay
+        """Seconds ``dcamdev_open`` takes, as a camera's driver does."""
         self.calls: list[str] = []
+        """Every call made, by name, if ``history``."""
         self.misuse: list[str] = []
         self.missed = 0
         """Pulses that arrived when no capture was running."""
@@ -211,7 +287,7 @@ class FakeDcam:
         self.linger = 0.0
         """Seconds a wait stays inside ``dcamwait_start`` after it has its
         answer, as a driver's thread may before it returns."""
-        self.recordings: list[FakeRecording] = []
+        self.recordings: list[SimulatedRecording] = []
         """Every file opened, in order."""
         self.recorder_lag = 0
         """How many ``dcamrec_status`` reads after a stop still find the
@@ -274,6 +350,30 @@ class FakeDcam:
             ("RECORD FIXED BYTES PER FRAME", frame_bytes + RECORD_PER_FRAME_EXTRA),
         ]:
             self._properties[name] = _Property(_ID_BASE + 0x10 * len(self._properties), value)
+        # The subarray starts ON and covering the whole sensor, which is the
+        # same image as OFF; so a size written alone reshapes the image. (The
+        # Flash starts with it OFF.)
+        for name, value, low, high in [
+            ("SUBARRAY HPOS", 0, 0, width - SUBARRAY_STEP),
+            ("SUBARRAY HSIZE", width, SUBARRAY_STEP, width),
+            ("SUBARRAY VPOS", 0, 0, height - SUBARRAY_STEP),
+        ]:
+            self._properties[name] = _Property(
+                _ID_BASE + 0x10 * len(self._properties), value, step=SUBARRAY_STEP, range=(low, high)
+            )
+        for name, value, texts in [
+            ("SUBARRAY MODE", 62, {61: "OFF", 62: "ON"}),
+            ("TRIGGER ACTIVE", 71, {71: "EDGE", 72: "LEVEL", 73: "SYNCREADOUT"}),
+            ("TRIGGER POLARITY", 81, {81: "NEGATIVE", 82: "POSITIVE"}),
+        ]:
+            self._properties[name] = _Property(_ID_BASE + 0x10 * len(self._properties), value, texts)
+        for name, value in [("INTERNAL LINE INTERVAL", LINE_INTERVAL), ("TIMING READOUT TIME", 0.0)]:
+            self._properties[name] = _Property(
+                _ID_BASE + 0x10 * len(self._properties), value, kind=_api.PROPTYPE_REAL, unit=_api.PROPUNIT_SECOND
+            )
+        # TIMING MIN TRIGGER INTERVAL keeps the Flash's own figure until a
+        # setting changes; the model below gives 19.98 ms for the same case.
+        self._retime(floor=False)
 
         self._lock = threading.Condition()
         self._scripted: dict[str, list[tuple[str, int]]] = {}
@@ -282,6 +382,7 @@ class FakeDcam:
         self._next_handle = 0x5000
         self._waits: dict[int, int] = {}  # hwait -> number of calls waiting on it
         self._events: list[tuple[str, int | None]] = []  # (kind, hwait for an abort)
+        self._events_dropped = 0  # events trimmed from the front of _events
         self._lost_pending = False
         self._busy = False
         self._frames: list[int] | None = None
@@ -291,8 +392,8 @@ class FakeDcam:
         self._newest = -1
         self._framestamp = framestamp_start
         self._begun: list[int] = []  # frames the grabber has begun but not finished
-        self._record_next: FakeRecording | None = None  # bound by dcamcap_record
-        self._recorder: FakeRecording | None = None  # recording this capture
+        self._record_next: SimulatedRecording | None = None  # bound by dcamcap_record
+        self._recorder: SimulatedRecording | None = None  # recording this capture
 
     # --- controls ------------------------------------------------------------------
 
@@ -319,17 +420,58 @@ class FakeDcam:
     def reshape(self, height: int) -> None:
         """Make the image ``height`` rows, as a subarray setting would, with
         the grabber's row padding, top offset and trailing bytes as before."""
-        rows = int(self._value("IMAGE ROWBYTES"))
-        pitch = int(self._value("BUFFER ROWBYTES"))
+        self._properties["SUBARRAY VSIZE"].value = height
+        self._shape()
+
+    def _shape(self) -> None:
+        """Make the image what SUBARRAY MODE and the subarray say."""
+        if self.label("SUBARRAY MODE") == "ON":
+            height, width = int(self._value("SUBARRAY VSIZE")), int(self._value("SUBARRAY HSIZE"))
+        else:
+            height, width = self.sensor
+        row = int(width * PIXEL_BYTES[self.pixel_type])
+        pitch = row + self._row_padding
         top = int(self._value("BUFFER TOP OFFSET BYTES"))
+        frame = top + pitch * height + self._padding
         for name, value in [
-            ("SUBARRAY VSIZE", height),
+            ("IMAGE WIDTH", width),
             ("IMAGE HEIGHT", height),
-            ("IMAGE FRAMEBYTES", rows * height),
-            ("BUFFER FRAMEBYTES", top + pitch * height + self._padding),
-            ("RECORD FIXED BYTES PER FRAME", top + pitch * height + self._padding + RECORD_PER_FRAME_EXTRA),
+            ("IMAGE ROWBYTES", row),
+            ("IMAGE FRAMEBYTES", row * height),
+            ("BUFFER ROWBYTES", pitch),
+            ("BUFFER FRAMEBYTES", frame),
+            ("RECORD FIXED BYTES PER FRAME", frame + RECORD_PER_FRAME_EXTRA),
         ]:
-            self._properties[name].value = value
+            if name in self._properties:
+                self._properties[name].value = value
+
+    def _retime(self, *, floor: bool = True) -> None:
+        """Bring the timing in line with the sensor mode, image and exposure.
+
+        A model, not the camera's own figures: the readout is the rows times
+        the line interval in PROGRESSIVE, which reads one row after another,
+        and half that in AREA, which reads the two halves together. In
+        PROGRESSIVE the exposure is each row's, in whole line intervals. The
+        floor on the trigger period (``floor``) is readout plus exposure."""
+        properties = self._properties
+        progressive = self.label("SENSOR MODE") == "PROGRESSIVE"
+        line = LINE_INTERVAL
+        rows = int(self._value("IMAGE HEIGHT"))
+        readout = rows * line if progressive else math.ceil(rows / 2) * line
+        exposure = properties.get("EXPOSURE TIME")
+        if exposure is not None:
+            if progressive:
+                exposure.range, exposure.step = (line, EXPOSURE_RANGE[1]), line
+            else:
+                exposure.range, exposure.step = EXPOSURE_RANGE, EXPOSURE_STEP
+            # A value the new mode cannot take is brought inside its range,
+            # as a camera must do something with it (untried on the Flash).
+            low, high = exposure.range
+            exposure.value = min(max(exposure.value, low), high)
+        if "TIMING READOUT TIME" in properties:
+            properties["TIMING READOUT TIME"].value = readout
+        if floor and exposure is not None and "TIMING MIN TRIGGER INTERVAL" in properties:
+            properties["TIMING MIN TRIGGER INTERVAL"].value = readout + exposure.value
 
     def remove_property(self, name: str) -> None:
         """Make the camera one that lacks ``name``."""
@@ -376,7 +518,7 @@ class FakeDcam:
             self._miss_recording += n
 
     @property
-    def open_recordings(self) -> list[FakeRecording]:
+    def open_recordings(self) -> list[SimulatedRecording]:
         return [r for r in self.recordings if not r.closed]
 
     @property
@@ -418,14 +560,16 @@ class FakeDcam:
                 self._miss_recording -= 1
                 recorder.missing += 1
             else:
-                recorder.frames.append(image.tobytes())
-                recorder.framestamps.append(self._framestamp)
-                if len(recorder.frames) >= recorder.max_frames:
+                recorder.count += 1
+                if self.history:
+                    recorder.frames.append(image.tobytes())
+                    recorder.framestamps.append(self._framestamp)
+                if recorder.count >= recorder.max_frames:
                     recorder.recording = False  # documented: stops by itself
         self._framestamp += 1
         self._count += 1
         self._newest = slot
-        self._events.append(("frameready", None))
+        self._event("frameready")
 
     def _image(self, frame: int) -> np.ndarray:
         """Everything the grabber writes for a frame: pixels of one value, never
@@ -434,10 +578,19 @@ class FakeDcam:
         top = int(self._value("BUFFER TOP OFFSET BYTES"))
         pitch = int(self._value("BUFFER ROWBYTES"))
         row = int(self._value("IMAGE WIDTH") * PIXEL_BYTES[self.pixel_type])
-        value = frame % 200 + 1
-        for r in range(int(self._value("IMAGE HEIGHT"))):
-            image[top + r * pitch : top + r * pitch + row] = value
+        height = int(self._value("IMAGE HEIGHT"))
+        image[top : top + height * pitch].reshape(height, pitch)[:, :row] = frame % 200 + 1
         return image
+
+    def _event(self, kind: str, hwait: int | None = None) -> None:
+        """Note a capture event for the waits, holding at most
+        ``EVENT_HISTORY``. A wait wakes at each one, so none it is due to see
+        is trimmed before it looks."""
+        self._events.append((kind, hwait))
+        excess = len(self._events) - EVENT_HISTORY
+        if excess > 0:
+            del self._events[:excess]
+            self._events_dropped += excess
 
     def _value(self, name: str) -> float:
         return self._properties[name].value
@@ -445,7 +598,8 @@ class FakeDcam:
     # --- the function table --------------------------------------------------------------
 
     def _call(self, name: str) -> tuple[str, int] | None:
-        self.calls.append(name)
+        if self.history:
+            self.calls.append(name)
         scripted = self._scripted.get(name)
         if scripted:
             step = scripted.pop(0)
@@ -496,6 +650,7 @@ class FakeDcam:
             p = param.contents
             if not 0 <= p.index < self.cameras:
                 return ERR_INVALIDPARAM
+            time.sleep(self.open_delay)
             self._hdcam = self._next_handle
             self._next_handle += 1
             p.hdcam = self._hdcam
@@ -517,7 +672,7 @@ class FakeDcam:
         self._recorder = self._record_next = None
         for hwait, waiting in self._waits.items():
             if waiting:
-                self._events.append(("abort", hwait))
+                self._event("abort", hwait)
         self._waits.clear()
         self._frames = self._timestamps = self._framestamps = None
         self._hdcam = None
@@ -659,11 +814,25 @@ class FakeDcam:
                 return ERR_INVALIDPARAM  # documented, for a value without AUTOROUNDING
             if prop.step:
                 value = round(value / prop.step) * prop.step
-            if name == "SUBARRAY VSIZE":
-                self.reshape(int(value))
+            if name in SUBARRAY and self._past_edge(name, value):
+                return ERR_OUTOFRANGE  # untried on the Flash, which may clip instead
             prop.value = value
-            pointer.contents.value = value
+            if name in SUBARRAY or name == "SUBARRAY MODE":
+                self._shape()
+            if name in SUBARRAY or name in ("SUBARRAY MODE", "SENSOR MODE", "EXPOSURE TIME"):
+                self._retime()
+            pointer.contents.value = prop.value
             return _api.SUCCESS
+
+    def _past_edge(self, name: str, value: float) -> bool:
+        """Whether setting ``name`` to ``value`` would put the subarray past
+        the sensor's edge."""
+        axis = "H" if name[9] == "H" else "V"
+        position = f"SUBARRAY {axis}POS"
+        size = f"SUBARRAY {axis}SIZE"
+        values = {position: self._value(position), size: self._value(size), name: value}
+        extent = self.sensor[1] if axis == "H" else self.sensor[0]
+        return values[position] + values[size] > extent
 
     def dcamprop_queryvalue(self, hdcam, iprop, pointer, option):
         with self._lock:
@@ -787,7 +956,7 @@ class FakeDcam:
                         self._recorder.lag = self.recorder_lag
                     self._recorder.recording = False
                     self._recorder = None
-                self._events.append(("stopped", None))
+                self._event("stopped")
                 self._lock.notify_all()
             return _api.SUCCESS
 
@@ -846,7 +1015,7 @@ class FakeDcam:
                 open(path, "wb").close()
             except OSError:
                 return ERR_FAILEDOPENRECFILE
-            self.recordings.append(FakeRecording(path, p.maxframepersession))
+            self.recordings.append(SimulatedRecording(path, p.maxframepersession))
             p.hrec = _REC_BASE + len(self.recordings) - 1
             return _api.SUCCESS
 
@@ -860,7 +1029,7 @@ class FakeDcam:
             p = param.contents
             if p.size != ctypes.sizeof(_api.DCAMREC_STATUS):
                 self.misuse.append("DCAMREC_STATUS.size not set")
-            written = len(recording.frames)
+            written = recording.count
             flags = _api.RECSTATUSFLAG_RECORDING if recording.recording else 0
             if recording.lag:
                 # Stopped, but still writing: the last frame is not in yet.
@@ -893,7 +1062,7 @@ class FakeDcam:
             recording.closed = True
             return _api.SUCCESS
 
-    def _recording(self, name: str, hrec) -> FakeRecording | None:
+    def _recording(self, name: str, hrec) -> SimulatedRecording | None:
         index = (hrec or 0) - _REC_BASE
         if not 0 <= index < len(self.recordings) or self.recordings[index].closed:
             self.misuse.append(f"{name} with a recording handle that is not open: {hrec!r}")
@@ -934,7 +1103,7 @@ class FakeDcam:
                 self.misuse.append(f"dcamwait_abort with a handle that is not open: {hwait!r}")
                 return ERR_INVALIDWAITHANDLE
             if self._waits[hwait]:  # documented: with nobody waiting, nothing happens
-                self._events.append(("abort", hwait))
+                self._event("abort", hwait)
                 self._lock.notify_all()
             return _api.SUCCESS
 
@@ -960,12 +1129,12 @@ class FakeDcam:
 
     def _wait(self, hwait, p) -> int:
         deadline = time.monotonic() + p.timeout / 1000
-        seen = len(self._events)  # only what happens from now on is seen
+        seen = self._events_dropped + len(self._events)  # only what happens from now on
         while True:
             if self._lost_pending:
                 self._lost_pending = False
                 return _api.ERR_LOSTFRAME
-            for kind, target in self._events[seen:]:
+            for kind, target in self._events[max(0, seen - self._events_dropped) :]:
                 if kind == "abort" and target == hwait:
                     return _api.ERR_ABORT
                 if kind == "frameready" and p.eventmask & _api.CAPEVENT_FRAMEREADY:
@@ -974,11 +1143,83 @@ class FakeDcam:
                 if kind == "stopped" and p.eventmask & _api.CAPEVENT_STOPPED:
                     p.eventhappened = _api.CAPEVENT_STOPPED
                     return _api.SUCCESS
-            seen = len(self._events)
+            seen = self._events_dropped + len(self._events)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return _api.ERR_TIMEOUT
             self._lock.wait(remaining)
+
+
+class SimulatedDcamCamera(DcamCamera):
+    """The DCAM camera device over a simulated ORCA-Flash4.0 V3: a 2048 x
+    2048 sensor, 16 bits a pixel. Everything but the library is
+    ``DcamCamera``'s, and takes the same arguments.
+
+    ``bus`` is the simulated trigger wire, and ``trigger`` the label of the
+    line on it that triggers the camera; the rig supplies both. While an
+    acquisition runs with TRIGGER SOURCE set to EXTERNAL, each rising edge
+    on the line makes one frame, whatever TRIGGER ACTIVE and TRIGGER
+    POLARITY say. ``open_delay`` is how many seconds opening the camera
+    takes. ``library`` is the ``SimulatedDcam`` it runs over, kept without
+    history.
+
+    A recording's file is created empty, so, unlike on the camera, it takes
+    no room on the disk and no free space is kept for it: a file may hold
+    up to ``max_record_frames``, if given.
+    """
+
+    def __init__(
+        self,
+        buffer_name: str,
+        *,
+        n_slots: int,
+        capacity_bytes: int,
+        max_slots: int,
+        bus=None,
+        trigger: str = "camera_trigger",
+        settings: Iterable[tuple[str, float | str]] = (),
+        in_flight: int = IN_FLIGHT,
+        save_directory: str | os.PathLike | None = None,
+        max_record_frames: int | None = None,
+        open_delay: float = 0.0,
+    ) -> None:
+        self.library = SimulatedDcam(width=SENSOR[1], height=SENSOR[0], history=False, open_delay=open_delay)
+        super().__init__(
+            buffer_name,
+            n_slots=n_slots,
+            capacity_bytes=capacity_bytes,
+            max_slots=max_slots,
+            settings=settings,
+            in_flight=in_flight,
+            save_directory=save_directory,
+            max_record_frames=max_record_frames,
+            library=self.library,
+        )
+        self.bus = bus
+        self.trigger = trigger
+
+    async def setup(self) -> None:
+        await super().setup()
+        if self.bus is not None:
+            self.bus.subscribe(self.trigger, self._triggered)
+
+    async def teardown(self) -> None:
+        if self.bus is not None:
+            self.bus.unsubscribe(self.trigger, self._triggered)
+        await super().teardown()
+
+    def _frame_limit(self, directory) -> int:
+        # The real file takes its whole size when it opens, hence the
+        # camera's headroom; this one is empty, and the headroom (100 GiB)
+        # would refuse recording on most machines that run a simulation.
+        return self.max_record_frames or _MOST_FRAMES
+
+    def _triggered(self) -> None:
+        # Runs on the bus's delivery task, outside the mailbox, as a camera's
+        # trigger input does. The wire carries rising edges only, so EDGE
+        # and POSITIVE is the one combination it models faithfully.
+        if self.library.label("TRIGGER SOURCE") == "EXTERNAL":
+            self.library.pulse()
 
 
 def _as_int32(n: int) -> int:

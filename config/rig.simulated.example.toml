@@ -1,0 +1,44 @@
+# A rig config with no hardware: the instrument's lines on a simulated
+# source, and the Flash simulated, set up for the virtual sheet as in
+# rig.example.toml. Run it with
+#
+#     uv run stacscope serve --config config/rig.simulated.example.toml
+#
+# The simulated Flash is the real DCAM device over a simulated driver, so a
+# client sees the same properties, labels and refusals as on the rig. Each
+# rising edge on HamamatsuCamTrigger makes one frame while an acquisition
+# runs. The format is described in src/stacscope/app/config.py.
+
+# The lines of SPIM_Analog_Task and SPIM_Digital_Task, by the labels they
+# have in NI MAX, in the tasks' order: a waveform's rows follow it.
+[source]
+kind = "simulated"
+rate = 100000.0
+buffer_samples = 100000           # a second queued, as the simulation runs on this computer's clock
+ready_timeout = 5.0
+stop_timeout = 10.0
+ao = { ETL = "Dev1/ao0", Scan1 = "Dev1/ao1", Scan2 = "Dev1/ao3", Scan3 = "Dev1/ao2", Scan4 = "Dev1/ao4" }
+do = { HamamatsuCamTrigger = "Dev1/port0/line0", LaserEnable = "Dev1/port0/line1", ThorCamTrigger = "Dev1/port0/line2" }
+
+[devices.flash]
+kind = "simulated_dcam"           # in the engine's own process: the simulated wire is here
+trigger = "HamamatsuCamTrigger"
+ready_timeout = 30.0
+stop_timeout = 60.0
+buffer_name = "stacscope_flash"
+n_slots = 300                     # 5 volumes of 60 frames
+capacity_bytes = 235929600        # 300 frames of 1536 x 256 x 16 bits
+max_slots = 300
+# save_directory = "E:/data"      # to record; it must exist. The file is created empty.
+settings = [
+    ["SENSOR MODE", "PROGRESSIVE"],
+    ["SUBARRAY HSIZE", 1536],
+    ["SUBARRAY HPOS", 256],
+    ["SUBARRAY VSIZE", 256],
+    ["SUBARRAY VPOS", 896],
+    ["SUBARRAY MODE", "ON"],
+    ["TRIGGER SOURCE", "EXTERNAL"],
+    ["TRIGGER ACTIVE", "EDGE"],
+    ["TRIGGER POLARITY", "POSITIVE"],
+    ["EXPOSURE TIME", 50e-6],
+]

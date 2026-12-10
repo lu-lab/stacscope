@@ -23,15 +23,16 @@ import threading
 import uuid
 
 import pytest
-from fake_dcam import (
+from stacscope.adapters.dcam.simulated import (
     ERR_INVALIDPARAM,
     EXPOSURE_RANGE,
     EXPOSURE_STEP,
+    LINE_INTERVAL,
     RECORD_PER_FILE,
     RECORD_PER_SESSION,
     SENSOR_TEMPERATURE,
     SUBARRAY_STEP,
-    FakeDcam,
+    SimulatedDcam,
     error_text,
 )
 
@@ -85,7 +86,7 @@ CAMERA_LOG = "stacscope.adapters.dcam.camera"
 
 @pytest.fixture
 def fake():
-    return FakeDcam()
+    return SimulatedDcam()
 
 
 @pytest.fixture(autouse=True)
@@ -418,7 +419,8 @@ async def test_o4_settings_from_config_are_applied_in_order_at_launch(launch, fa
     )
     assert device.started.is_set()
 
-    assert fake._value("EXPOSURE TIME") == pytest.approx(0.03)
+    # In PROGRESSIVE the camera rounds the exposure to whole line intervals.
+    assert fake._value("EXPOSURE TIME") == pytest.approx(0.03, abs=LINE_INTERVAL / 2)
     assert fake.label("SENSOR MODE") == "PROGRESSIVE"
     assert await _ask(ref, StartDevice("", -1)) == DeviceReady()
     reader = ImageBuffer.open(device.buffer_name)

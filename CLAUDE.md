@@ -39,7 +39,11 @@ guess; they answer precisely.
 - Logging (LG1–LG29, the plan's "Logging") is done: `stacscope serve`
   writes a folder per run under the rig config's `[logging] directory`
   (`logs/` by default). Judgment calls in each step's "Built" note await
-  the user. Nothing is in progress. Open items, unordered: HL2–HL8, the session model (expected as a recording session config
+  the user.
+- The simulated Flash (SD1–SD16, the plan's "The simulated Flash (S2)") is
+  done: `kind = "simulated_dcam"` runs the real DCAM device over a
+  simulated driver, and the examples set the Flash for the virtual sheet.
+  Its judgment calls are confirmed. Nothing is in progress. Open items, unordered: HL2–HL8, the session model (expected as a recording session config
   interface), checking a waveform against the cameras' timing floors, ETL
   waveforms, the emergency halt (parked as Claude's undecided proposal in
   the plan's core review). Ask before starting one. **Every build starts
@@ -60,15 +64,16 @@ guess; they answer precisely.
   `TIFFRecorder`. `core/ports/`: `Clock`, `SignalOutput`, `FrameCapture`.
   `core/gateway/`: the WebSocket `Gateway`. `core/model/`: empty, reserved
   for the session model.
-- `adapters/`: `simulated/` (one of everything), `nidaqmx/`, `dcam/`,
-  `ueye/`.
+- `adapters/`: `simulated/` (one of everything), `nidaqmx/`, `dcam/`
+  (with `simulated.py`, the simulated Flash), `ueye/`.
 - `app/`: rig config (`config.py`, `rig.py`), `serve.py`, and the
   `stacscope` CLI (`serve`, `status`, `start`, `stop`, `relaunch`,
   `watch`). `client.py`: the Python client. `monitor/`: the buffer monitor.
 - Tests: `unit/`, `contract/` (port and role contract suites, run against
   every adapter), `integration/`; `adapters/<vendor>/`, `hardware/` and
   `tools/` are left out of the default run.
-- `config/rig.example.toml` is the tracked template; `config/rig.toml` is
+- `config/rig.example.toml` is the tracked template, and
+  `config/rig.simulated.example.toml` the same rig with no hardware; `config/rig.toml` is
   each machine's own and gitignored.
 
 ## Working agreements (from the user; they override defaults)

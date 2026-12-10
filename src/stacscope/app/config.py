@@ -45,7 +45,9 @@ A simulated source states its own lines, in the order of a waveform's rows:
     do = { flash_trigger = "Dev1/port0/line0" }
 
 and a simulated camera ("simulated_camera") is triggered by the pulses it
-plays on the line named by its trigger.
+plays on the line named by its trigger. So is a simulated Hamamatsu camera
+("simulated_dcam"): the DCAM device over a simulated driver, taking the
+same settings as "dcam". Both run in the engine's own process.
 
 Where clients connect to the engine (stacscope serve) is optional:
 
@@ -97,6 +99,7 @@ KINDS = {
     "dcam": "stacscope.adapters.dcam:DcamCamera",
     "ueye": "stacscope.adapters.ueye:UEyeCamera",
     "simulated_camera": "stacscope.adapters.simulated:SimulatedCamera",
+    "simulated_dcam": "stacscope.adapters.dcam:SimulatedDcamCamera",
     "simulated_free_running_camera": "stacscope.adapters.simulated:SimulatedFreeRunningCamera",
 }
 """Short names for the device classes STACScope ships. Any other is named in

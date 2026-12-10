@@ -1,5 +1,5 @@
 """The property contract (DP15), run against the DcamCamera device over the
-fake DCAM library (fake_dcam.py).
+simulated DCAM library (stacscope.adapters.dcam.simulated).
 
 The contract's tests are in tests/contract/property_contract.py; this module
 supplies only the rig. Its table is the fake camera's properties, described
@@ -18,7 +18,7 @@ import sys
 import uuid
 
 import pytest
-from fake_dcam import FakeDcam
+from stacscope.adapters.dcam.simulated import SimulatedDcam
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[2] / "contract"))
 
@@ -31,7 +31,7 @@ from stacscope.core.actors import Actor, ask, spawn  # noqa: E402
 
 @pytest.fixture
 async def rig():
-    fake = FakeDcam()
+    fake = SimulatedDcam()
     parent = Actor()
     spawn(parent, name="coordinator")
     device = DcamCamera(

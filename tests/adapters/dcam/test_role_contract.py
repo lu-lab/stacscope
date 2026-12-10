@@ -1,5 +1,5 @@
 """The ImageStreaming role contract (F1-F6), run against the DcamCamera device
-over the fake DCAM library (fake_dcam.py).
+over the simulated DCAM library (stacscope.adapters.dcam.simulated).
 
 The contract's tests are in tests/contract/image_streaming_contract.py; this
 module supplies only the rig. DCAM's blocking wait runs in a thread, so this
@@ -20,7 +20,7 @@ import uuid
 
 import numpy as np
 import pytest
-from fake_dcam import FakeDcam
+from stacscope.adapters.dcam.simulated import SimulatedDcam
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[2] / "contract"))
 
@@ -45,7 +45,7 @@ RESHAPED = 12  # rows, after reformat
 
 @pytest.fixture(params=FORMATS.values(), ids=FORMATS.keys())
 async def rig(request):
-    fake = FakeDcam(**request.param)
+    fake = SimulatedDcam(**request.param)
     parent = Actor()
     spawn(parent, name="coordinator")
     name = "f" + uuid.uuid4().hex[:20]

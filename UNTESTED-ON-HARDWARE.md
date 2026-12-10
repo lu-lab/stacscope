@@ -110,4 +110,15 @@ from `CLAUDE.md`'s Status.
 
 ## Suite results on this branch
 
-Filled in when the branch was pushed: see below.
+Run on 2026-12-10 on the merged branch, on a machine with no NI-DAQmx and no
+camera:
+
+| Suite | Passed | Skipped |
+|---|---|---|
+| default, 3.14t | 1108 | |
+| default, standard 3.14 | 1108 | |
+| `tests/adapters/dcam` (simulated driver) | 334 | 106 |
+| `tests/adapters/nidaqmx` (fake DAQmx; `Dev1-sim` tests skip) | 78 | 41 |
+
+Nothing failed. The `nidaqmx` skips include HR7, and every test that needs
+the real NI-DAQmx driver.

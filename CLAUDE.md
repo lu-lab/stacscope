@@ -22,6 +22,10 @@ guess; they answer precisely.
 
 ## Status (2026-12-10)
 
+- **This is the untested branch `untested/hl1-s2-2026-12-10`, not `main`.**
+  It merges the HL1 re-arm fix and the simulated Flash (S2). Both were built
+  and tested only in simulation. Read `UNTESTED-ON-HARDWARE.md` first, and
+  don't merge into `main` until its checks have passed on the instrument.
 - Done: M1–M6 (actor runtime, buffer, devices, process boundary, real
   adapters for the PCI-6733 / DCAM / uEye, the WebSocket gateway), the
   buffer recorder, the monitor, the rig config, and device properties

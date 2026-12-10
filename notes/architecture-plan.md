@@ -5125,6 +5125,154 @@ Step 5, the app
   - Still open for the user, from Step 3: CLAUDE.md's faulthandler gotcha
     and `Fail.CRASH`'s docstring disagree with what was seen here.
 
+## The simulated Flash ("S2") *(proposed 2026-12-10; list and decisions approved by the user, 2026-12-10)*
+
+Asked for by `lightsheet-tools`, whose replacement for the legacy virtual
+sheet can now be tested only in simulation. The real `DcamCamera` adapter
+runs over the DCAM fake, shipped as a simulated driver and chosen from a rig
+config, so the app's camera code takes the same path, and uses the same
+property names, as it will on the Flash.
+
+### Findings
+
+- **The fake models too little for the virtual sheet.** It has no TRIGGER
+  ACTIVE or TRIGGER POLARITY, no SUBARRAY HPOS, HSIZE, VPOS or MODE, and
+  nothing for the line time or readout time. Its EXPOSURE TIME starts at
+  1 ms, so 50 µs would be refused. It also keeps every call, every event
+  and every recorded frame's bytes, which a test needs and a long `serve`
+  run would leak.
+- **Readiness: no gap.** The legacy waited 500 ms after adding the camera.
+  Here `Rig.start` returns only once every device's `setup` has returned:
+  an in-process device's `started`, and a process child's launch, which
+  returns once the actor is running. `DcamCamera.setup` returns only after
+  `dcamapi_init`, `dcamdev_open`, the property walk and every launch
+  setting, all synchronous DCAM calls. So `serve` says "listening" only
+  once the camera is open and configured, and nothing can reach it sooner.
+  SD14 pins this.
+- `test_rig_config.py` asserts the example's Flash is in AREA. That
+  assertion pins the retired static sheet and changes with the example.
+
+### Decisions *(Claude's recommendations, all taken by the user, 2026-12-10)*
+
+1. **Where it lives:** `src/stacscope/adapters/dcam/simulated.py`. It
+   holds the library (`FakeDcam`, renamed `SimulatedDcam`) and the device
+   `SimulatedDcamCamera(DcamCamera)`, rig kind `simulated_dcam`. It can't
+   go in `adapters/simulated/`, because it uses the DCAM package's private
+   `_api` structs. A `simulated` flag on `kind = "dcam"` was rejected: the
+   trigger bus is injected by constructor signature, the simulated camera
+   must run in-process (the bus can't cross processes) while the real one
+   needs a process of its own, and a flag would put a simulation parameter
+   into the production adapter. `tests/adapters/dcam/fake_dcam.py` moves
+   with `git mv`, and the tests import it from its new place.
+2. **Triggers:** while armed with TRIGGER SOURCE = EXTERNAL, each rising
+   edge on the device's trigger line makes one frame, delivered at once.
+   INTERNAL (free-running) is not modelled, so it makes no frames. SOFTWARE
+   works through `dcamcap_firetrigger`, as now. TRIGGER ACTIVE and POLARITY
+   are stored and listed, but the bus carries only rising edges, so LEVEL,
+   SYNCREADOUT and NEGATIVE still give one frame per rising edge. The
+   docstring says so. The alternative is to make no frames unless they are
+   EDGE and POSITIVE.
+3. **The sensor:** 2048 × 2048, MONO16. SUBARRAY MODE starts ON, with the
+   subarray covering the whole sensor, so the existing tests' VSIZE writes
+   still reshape the frame. A subarray that would pass the sensor's edge is
+   refused, so size goes before position (from full frame, HPOS 256 before
+   HSIZE 1536 is refused). Steps of 4.
+4. **Timing, a model rather than the Flash's formulas:** INTERNAL LINE
+   INTERVAL is 9.74436 µs and read-only. TIMING READOUT TIME is VSIZE ×
+   line interval in PROGRESSIVE (2.4946 ms at 256 rows), and VSIZE / 2 ×
+   line interval in AREA, where the two halves read together. In
+   PROGRESSIVE, EXPOSURE TIME runs from one line interval to 10 s, in steps
+   of one line interval, rounded to the nearest. So **50 µs is applied as 5
+   lines, 48.72 µs**, and the answer to the set says so. AREA keeps its
+   present limits. TIMING MIN TRIGGER INTERVAL is readout + exposure. All
+   of them are recomputed after a change of mode, subarray or exposure, and
+   a test's `set_property` still holds until the next such change.
+5. **Bounded for long runs:** the shipped camera turns history off: no
+   call log, no recorded frame bytes (only their count), and a trimmed
+   event list. The tests keep history on. A recording creates its `.dcimg`
+   file empty, since the driver's recorder isn't simulated, and counts its
+   frames, so the stop's frame check means what it does on the rig.
+6. **Frame content** as now: each frame is one value that steps by frame,
+   so a viewer sees frames change. Filled with numpy rather than row by
+   row.
+7. **Examples:** `rig.example.toml`'s Flash takes the virtual-sheet
+   settings in an order that works (below), and a ring sized for 1536 ×
+   256 frames: `n_slots = 300`, five volumes of 60, and `capacity_bytes =
+   235929600`. A new `config/rig.simulated.example.toml` has a simulated
+   source with the NI tasks' lines (ETL, Scan1–4, HamamatsuCamTrigger,
+   LaserEnable, ThorCamTrigger) and the Flash as `simulated_dcam` with the
+   same settings. `stacscope serve --config config/rig.simulated.example.toml`
+   then runs with no hardware. The uEye is left out (HL2 is its own item).
+
+The settings, in order: SENSOR MODE PROGRESSIVE; SUBARRAY HSIZE 1536,
+HPOS 256, VSIZE 256, VPOS 896; SUBARRAY MODE ON; TRIGGER SOURCE EXTERNAL,
+TRIGGER ACTIVE EDGE, TRIGGER POLARITY POSITIVE; EXPOSURE TIME 50e-6, last,
+since its limits depend on the sensor mode.
+
+### Acceptance tests *(approved by the user, 2026-12-10)*
+
+SD1–SD8 run in `tests/adapters/dcam` (by name). SD9–SD16 run in the
+default suite, `tests/unit/app` and `tests/integration` (real clock), on
+both CI legs.
+
+Step 1, ship the library
+- SD1. The library imports from `stacscope.adapters.dcam.simulated`, and
+  every existing DCAM adapter test passes over it from there (a
+  regression check, not red first).
+- SD2. With history off, 10,000 frames leave no call log and no recorded
+  frame bytes, and the event list stays under its bound. A recording's
+  frame count is still right.
+
+Step 2, the virtual-sheet settings (over `DcamCamera`)
+- SD3. The example's Flash settings, read from `rig.example.toml` so they
+  can't drift, are all accepted at launch. The frame is 1536 × 256 MONO16.
+- SD4. A subarray that would pass the sensor's edge is refused, with
+  DCAM's error, and the camera is left as it was.
+- SD5. In PROGRESSIVE, EXPOSURE TIME's limits and step are the line
+  interval's: 50 µs is applied as 48.72 µs, and the set's answer says so.
+  In AREA the limits are as before.
+- SD6. TRIGGER ACTIVE (EDGE, LEVEL, SYNCREADOUT) and TRIGGER POLARITY
+  (NEGATIVE, POSITIVE) are listed as labels, set while idle, and refused
+  while armed.
+- SD7. SUBARRAY HPOS, HSIZE, VPOS and MODE are refused while frames are
+  attached, as SENSOR MODE and VSIZE are.
+- SD8. INTERNAL LINE INTERVAL (read-only, s), TIMING READOUT TIME and
+  TIMING MIN TRIGGER INTERVAL follow decision 4, and follow a change of
+  mode, subarray or exposure.
+
+Step 3, the simulated camera on the trigger wire
+- SD9. `kind = "simulated_dcam"` builds a `SimulatedDcamCamera`. Like
+  `simulated_camera`, it must run in-process and name its trigger line,
+  and the config may not give `bus` or `library`.
+- SD10. With TRIGGER SOURCE EXTERNAL, each rising edge the simulated
+  source plays on the trigger line puts one frame in the image buffer:
+  N pulses per MAIN over k cycles make N·k frames, in order, with frame
+  stamps unbroken. Edges while idle make none.
+- SD11. With TRIGGER SOURCE INTERNAL or SOFTWARE, edges on the line make
+  no frame.
+- SD12. An acquisition with a file name creates `<name>_flash.dcimg`, and
+  the stop reports no fault.
+
+Step 4, a client reads the camera's timing
+- SD13. Through `stacscope serve` and the Python client,
+  `client.properties("flash")` gives INTERNAL LINE INTERVAL, SUBARRAY
+  VSIZE, IMAGE HEIGHT, TIMING READOUT TIME and the applied EXPOSURE TIME,
+  and `GetShortestTriggerPeriod` gives the floor.
+- SD14. Readiness: with the simulated open taking 1 s, `Rig.start` returns
+  only after it, and the first `GetProperties` already shows the launch
+  settings. It passes on first build, so it gets a mutation check:
+  break the rig's wait for `started`.
+
+Step 5, the examples
+- SD15. `rig.example.toml` loads with the virtual-sheet settings and the
+  new ring. The AREA assertion becomes PROGRESSIVE.
+- SD16. `config/rig.simulated.example.toml` loads, and `serve` runs it:
+  a client starts an acquisition whose MAIN pulses HamamatsuCamTrigger,
+  and frames arrive.
+
+Then a bring-up note for the new users: where the real Flash may differ
+from the simulation.
+
 ## Subsequent milestones
 
 **Status, 2026-10-01: Milestones 1–5 are done, and so are the buffer

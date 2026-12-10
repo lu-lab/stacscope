@@ -13,9 +13,12 @@ The full record is in the plan's "5c", "5e" and "The DCAM SDK licence".
   hard-coded from the header.
 
 **Working here:**
-- Windows only. Tests are in `tests/adapters/dcam/`, over a fake of the
-  DLL's function table, and run by name: `uv run pytest
-  tests/adapters/dcam`.
+- Windows only, except `simulated.py`: a simulated library in place of the
+  DLL's function table, and `SimulatedDcamCamera` over it (rig kind
+  `simulated_dcam`), which runs anywhere. It is shipped, and it is also
+  the adapter's test double: `tests/adapters/dcam/` runs over it, by name:
+  `uv run pytest tests/adapters/dcam`. The default suite runs the
+  simulated camera in a rig.
 - Settings are the device's property table (`read_properties` /
   `write_property`), not port methods. The table reports the nominal limits
   DCAM returns, and the core refuses values outside them even where DCAM

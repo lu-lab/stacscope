@@ -4,8 +4,10 @@
   any part of the SDK here. Every file carries `# For end use and not for
   commercial purposes.` and no copyright line. The plan's "The DCAM SDK
   licence" has the policy.
-- `fake_dcam.py` numbers properties unlike the real header on purpose, so
-  an ID hard-coded in the adapter fails. Keep it that way.
+- The tests run over the simulated library,
+  `src/stacscope/adapters/dcam/simulated.py` (shipped: rig kind
+  `simulated_dcam`). It numbers properties unlike the real header on
+  purpose, so an ID hard-coded in the adapter fails. Keep it that way.
 - Run by name, and not in the same pytest session as the uEye suite:
   `uv run pytest tests/adapters/dcam`.
 - The conformance tests check our structs against an installed SDK when

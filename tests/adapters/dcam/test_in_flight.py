@@ -19,7 +19,7 @@ Windows only, like the adapter, and not part of the default run:
 import uuid
 
 import pytest
-from fake_dcam import FakeDcam
+from stacscope.adapters.dcam.simulated import SimulatedDcam
 
 from stacscope.adapters.dcam import DcamError, DcamFrameCapture, _api
 from stacscope.adapters.in_flight import measure_in_flight
@@ -59,7 +59,7 @@ async def rig(segment):
     opened = []
 
     def make(depth, **fake_options):
-        fake = FakeDcam(in_flight=depth, **fake_options)
+        fake = SimulatedDcam(in_flight=depth, **fake_options)
         capture = DcamFrameCapture(library=fake, in_flight=1)
         opened.append((capture, fake))
         writer = segment(capture.frame_format(), FRAMES + 2 * SCAN)

@@ -27,16 +27,24 @@ n_slots = 403                     # 13 volumes of 31 frames: the ring holds whol
 capacity_bytes = 422576128        # 403 frames of 2048 x 256 x 16 bits
 max_slots = 403
 save_directory = "E:/data"
-# Applied in order at launch. 256 rows at the centre of the sensor, each
-# DAQ pulse ending one exposure and starting the next frame's readout.
+# The virtual sheet, applied in order at launch: the light-sheet
+# (PROGRESSIVE) readout, 1536 x 256 at the centre of the sensor, and each
+# rising edge on the trigger line starting one frame. Each size is set
+# before its position, since the subarray may never pass the sensor's edge,
+# and the exposure last, since its limits follow the sensor mode. In
+# PROGRESSIVE the exposure is each line's, in whole line intervals: the
+# camera rounds 50 us, and GetProperties says what it applied.
 settings = [
-    ["SENSOR MODE", "AREA"],
+    ["SENSOR MODE", "PROGRESSIVE"],
+    ["SUBARRAY HSIZE", 1536],
+    ["SUBARRAY HPOS", 256],
     ["SUBARRAY VSIZE", 256],
     ["SUBARRAY VPOS", 896],
     ["SUBARRAY MODE", "ON"],
     ["TRIGGER SOURCE", "EXTERNAL"],
-    ["TRIGGER ACTIVE", "SYNCREADOUT"],
+    ["TRIGGER ACTIVE", "EDGE"],
     ["TRIGGER POLARITY", "POSITIVE"],
+    ["EXPOSURE TIME", 50e-6],
 ]
 
 [devices.ueye]

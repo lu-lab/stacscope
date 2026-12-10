@@ -1,5 +1,5 @@
 """Q1: the FrameCapture port contract, run against DcamFrameCapture over the
-fake DCAM library (fake_dcam.py).
+simulated DCAM library (stacscope.adapters.dcam.simulated).
 
 The contract's tests are in tests/contract/frame_capture_contract.py; this
 module supplies only the rig. The adapter runs DCAM's blocking wait in a
@@ -21,7 +21,7 @@ import pathlib
 import sys
 
 import pytest
-from fake_dcam import FakeDcam
+from stacscope.adapters.dcam.simulated import SimulatedDcam
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[2] / "contract"))
 
@@ -46,7 +46,7 @@ unaligned slots would never run against DCAM."""
 @pytest.fixture(params=FORMATS.values(), ids=FORMATS.keys())
 async def rig(request):
     fake_options, capture_options = request.param
-    fake = FakeDcam(**fake_options)
+    fake = SimulatedDcam(**fake_options)
     capture = DcamFrameCapture(library=fake, in_flight=1, **capture_options)
 
     async def trigger(n: int) -> None:
